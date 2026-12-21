@@ -2,31 +2,32 @@
 
 App web (PWA) para acompanhar faturas do Nubank, do Itaú e do Mercado Pago, quem me deve, compras em grupo, o que já está comprometido nos próximos meses, a obra da casa e as viagens do casal. Funciona no navegador do notebook e do celular (pode ser instalado na tela inicial).
 
-Este repositório é **público e só contém código**. Os dados ficam num banco SQL (Postgres) no seu projeto do **Supabase**, com Row Level Security: cada linha tem dono e só quem entrou com aquela conta enxerga ou altera.
+Este repositório é **público e só contém código**. Os dados ficam numa **Planilha Google** sua, gravada por um Apps Script (`apps-script/Code.gs`). Planilha do Google não pausa nem é apagada por falta de uso.
 
-## Quem vê o quê
+## Onde ficam os dados
 
-| Dado | Onde fica | Quem acessa |
-|---|---|---|
-| Faturas, cartões, renda, contas fixas, quem me deve | tabelas `pessoal`, `cartoes`, `faturas`, `lancamentos`, `divisoes`, `pessoas`, `regras`, `grupos`, `grupo_participantes`, `grupo_pagamentos`, `cobrancas` | só o dono da conta |
-| Casa (etapas, pagamentos, saldo guardado de cada um) e viagens | tabelas `espacos`, `membros`, `etapas`, `etapa_pagamentos`, `saldos`, `viagens`, `viagem_itens` | quem entrou no espaço do casal (`espaco_usuarios`) |
+| Aba da planilha | O que é |
+|---|---|
+| `_dados` | tudo dos cartões (faturas, lançamentos, divisões, pessoas, regras, grupos, cobranças, renda) em JSON, dividido em pedaços. É a fonte do app: não edite. |
+| `_casa` | casa e viagens, no mesmo formato. Só existe depois de criar o espaço no app. |
+| `Lançamentos`, `Me devem`, `Cobranças`, `Pessoas` | só para você olhar e filtrar. O script reescreve essas abas a cada gravação; mexer nelas não muda o app. |
 
-O esquema completo está em `supabase/schema.sql`. Campos que o app venha a criar e que ainda não têm coluna própria ficam na coluna `extra` (jsonb) da linha, para nada se perder.
+Gravações usam um número de revisão: se outro aparelho salvou antes, o script recusa e o app pergunta qual versão manter, sem sobrescrever às cegas.
 
-## Configurar o Supabase (uma vez)
+## Configurar a planilha (uma vez)
 
-1. Crie um projeto em supabase.com.
-2. *SQL Editor → New query*: cole o conteúdo de `supabase/schema.sql` e rode. Pode rodar de novo depois de atualizar o app; ele só cria o que falta e troca as funções.
-3. *Authentication → Users → Add user*: crie o seu usuário com e-mail e senha (e o da outra pessoa, se forem usar casa e viagens). Marque *Auto Confirm User*.
-4. *Authentication → Sign In / Providers*: desligue *Allow new users to sign up*, para ninguém mais criar conta no seu projeto.
-5. *Project Settings → API*: copie o endereço do projeto (`https://xxxx.supabase.co`) e a chave **anon** (pública). A chave `service_role` nunca vai no app.
-6. Coloque o endereço e a chave anon em `js/config.js` e publique. A partir daí, cada aparelho só pede e-mail, senha e PIN. Com `js/config.js` vazio, a tela de entrada pede também o endereço e a chave.
+1. No Google Drive, crie uma planilha em branco (por exemplo "Controle de Cartões - dados").
+2. *Extensões → Apps Script*. Apague o conteúdo de `Código.gs`, cole o `apps-script/Code.gs` deste repositório e salve.
+3. *Implantar → Nova implantação → engrenagem → App da Web*. Executar como: **Eu**. Quem pode acessar: **Qualquer pessoa**. Implantar e autorizar com a sua conta (aviso "app não verificado": Avançado → Acessar).
+4. Copie o endereço do App da Web (termina em `/exec`).
+5. Volte à planilha e recarregue a página. No menu **Controle de Cartões → Mostrar a chave de acesso**, copie a chave.
+6. Abra o app, cole o endereço e a chave e escolha um PIN. Para a tela de entrada pedir só a chave e o PIN, coloque o endereço em `js/config.js`.
 
-A chave anon fica visível no código (este repositório é público), e isso é esperado no Supabase: ela não dá acesso a nenhum dado sem login, por causa do RLS. Por isso o passo 4 (cadastro desligado) é obrigatório: com ele ligado, qualquer pessoa com a chave poderia criar uma conta no seu projeto.
+"Qualquer pessoa" vale só para o endereço responder; sem a chave, o script não devolve nada, e quem abre o endereço no navegador vê só uma mensagem. Se a chave vazar, use *Gerar uma chave nova* no mesmo menu e entre de novo nos aparelhos. Depois de mudar o `Code.gs`: *Implantar → Gerenciar implantações → lápis → Versão: Nova versão → Implantar* (o endereço continua o mesmo).
 
-### Trazer os dados da versão com GitHub
+### Trazer os dados da versão anterior
 
-No primeiro acesso, o app oferece *Importar dados.json*. Baixe o `dados.json` do repositório `controle-cartoes-dados` (ou use *Baixar cópia* na versão antiga) e escolha o arquivo. Para casa e viagens, em *Ajustes → Casa e viagens → Criar o espaço*, escolha o `compartilhado.json` do repositório `casa-viagens-dados`.
+No primeiro acesso, o app oferece *Importar dados.json*. Use o arquivo de *Baixar cópia (.json)* (Ajustes → Dados e segurança). Para casa e viagens, em *Ajustes → Casa e viagens → Criar o espaço*, escolha o `compartilhado.json`.
 
 ## Publicar
 
@@ -38,16 +39,15 @@ No primeiro acesso, o app oferece *Importar dados.json*. Baixe o `dados.json` do
 
 - Nenhum dado financeiro, nome ou chave Pix está neste repositório.
 - RLS em todas as tabelas: dados pessoais só com `dono = auth.uid()`; casa e viagens só para quem está em `espaco_usuarios`. A chave anon sozinha não lê nada.
-- A sessão do Supabase (refresh token) fica no aparelho cifrada com AES-GCM; a chave vem do seu PIN (PBKDF2, 310 mil iterações). Sem o PIN, o que está salvo no navegador não abre.
+- A chave de acesso da planilha fica no aparelho cifrada com AES-GCM; a chave de cifra vem do seu PIN (PBKDF2, 310 mil iterações). Sem o PIN, o que está salvo no navegador não abre.
 - O app trava depois de 10 minutos em segundo plano, a não ser que o aparelho esteja marcado como *Manter conectado* (opção na tela do PIN e em Ajustes). Nesse caso a chave derivada do PIN fica no IndexedDB do navegador como chave não exportável: a sessão continua cifrada, mas quem abrir o app nesse aparelho entra sem PIN. *Bloquear agora* desliga a opção e volta a pedir o PIN.
 - CSV e PDF são lidos no próprio aparelho (pdf.js incluído em `vendor/`, sem CDN). Da fatura do Itaú só são extraídos os lançamentos; CPF, endereço e código de barras são ignorados.
-- Política de segurança (CSP) só permite conexão com `*.supabase.co`; nenhum script de terceiros.
-- Gravações usam a coluna `revisao`: se outro aparelho salvou antes, o Supabase recusa (409) e o app pergunta qual versão manter, sem sobrescrever às cegas.
+- Política de segurança (CSP) só permite conexão com `script.google.com` e `script.googleusercontent.com`; nenhum script de terceiros.
 - Se perder o aparelho: em *Authentication → Users*, troque a senha do usuário ou use *Sign out user* para derrubar as sessões.
 
 ## Casa e viagens (uma vez)
 
-1. Os dois precisam de usuário no mesmo projeto do Supabase (passo 3 acima).
+1. Quem usar casa e viagens precisa da chave de acesso, e com ela enxerga também as faturas (a planilha não separa os dois).
 2. Um de vocês: *Ajustes → Casa e viagens* → seu nome → *Criar o espaço* (opcionalmente importando o `compartilhado.json`). O app mostra um código de 8 caracteres.
 3. O outro: entra no app com a própria conta → *Ajustes → Casa e viagens* → seu nome → *Entrar com código*.
 
@@ -55,7 +55,7 @@ Use sempre o mesmo nome; é por ele que o app sabe quem você é. Quando os dois
 
 ## Lembrete diário de cobranças
 
-O script `scripts/cobrancas.mjs` do repositório de dados lê do Supabase quando recebe `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` (chave `service_role` ou `sb_secret_…`, só nos secrets do GitHub Actions) e `SUPABASE_USER_ID` (o UID do seu usuário em *Authentication → Users*). A função `pessoal_de` só aceita a chave de serviço.
+O script `scripts/cobrancas.mjs` do repositório de dados ainda lê do Supabase e **não funciona com a planilha** até ser adaptado (a planilha pode devolver os dados a ele, ou o próprio Apps Script pode mandar o lembrete por e-mail). Até lá, o lembrete diário fica parado.
 
 ## Como funciona "cabe no bolso"
 
@@ -86,9 +86,10 @@ Em *Ajustes → Renda e compromissos* ficam os dois pagamentos do mês (adiantam
 | `js/importer.js` | junta a fatura importada com os dados existentes |
 | `js/calc.js` | faturas, previsões, quem me deve, grupos, cobranças |
 | `js/pix.js` | Pix copia e cola (BR Code) com valor |
-| `js/config.js` | endereço e chave anon do projeto do Supabase |
-| `js/store.js` | login no Supabase, chamadas às funções SQL e cifra da sessão pelo PIN |
-| `supabase/schema.sql` | tabelas, RLS e funções `carregar_*`/`salvar_*` |
+| `js/config.js` | endereço do App da Web do Apps Script (opcional) |
+| `js/store.js` | chamadas ao Apps Script e cifra da chave de acesso pelo PIN |
+| `apps-script/Code.gs` | script da planilha: `carregar_*`/`salvar_*`, conflito por revisão e abas de visualização |
+| `supabase/schema.sql` | legado, da versão com Supabase; não é mais usado |
 | `js/app.js`, `js/ui.js`, `css/app.css` | interface |
 
 Ao alterar `calc.js`, `util.js` ou `pix.js`, copie também para `scripts/lib/` do repositório de dados (o lembrete diário usa os mesmos cálculos).

@@ -1,5 +1,5 @@
 import { Sessao, Store, StoreComp, ErroConflito, ErroLogin } from './store.js';
-import { SUPABASE } from './config.js';
+import { PLANILHA } from './config.js';
 import {
   hoje as hojeISO, brl, num, dataBR, diaMes, mesCurto, difDias, addMeses, round2, cents, parseValor,
   detectaParcela, raizDesc, uid, slug, partes, ymd, diasNoMes,
@@ -11,12 +11,12 @@ import { importarFatura, classificarNovo } from './importer.js';
 import { esc, icon, toast, abrirModal, fecharModal, cabecalhoModal, chipCartao, graficoBarras, ligarGraficos } from './ui.js';
 
 const EU = C.EU;
-const sessao = new Sessao(); // login do Supabase, um só para os dados pessoais e para casa e viagens
+const sessao = new Sessao(); // acesso à planilha, um só para os dados pessoais e para casa e viagens
 const S = {
   store: new Store(sessao), dados: null, view: 'resumo', hoje: hojeISO(),
   fat: { cartao: null, venc: null, filtro: 'todos' }, abertos: new Set(), verPagos: new Set(), grupoSel: null,
   sync: 'ok', timer: null, msgSalvar: '', ocultoEm: null,
-  // casa e viagens: espaço do casal no Supabase, que as duas contas acessam
+  // casa e viagens: espaço do casal na planilha
   comp: { store: new StoreComp(sessao), dados: null, sync: 'ok', timer: null, fila: [], msg: '', erro: '' },
   viagemSel: null,
 };
@@ -64,23 +64,19 @@ function dadosVazios(ids = ['nubank', 'itau']) {
 // ======================= acesso =======================
 function telaConfig(erro = '') {
   const cfg = sessao.cfg || {};
-  const fixo = !!(SUPABASE.url && SUPABASE.chave); // projeto já definido em js/config.js
+  const fixo = !!PLANILHA.url; // endereço já definido em js/config.js
   app.innerHTML = `<div class="acesso pilha">
     <div class="logo">${icon('card')}</div>
     <h1>Entrar no Controle de Cartões</h1>
-    ${fixo ? '<p>Entre com o seu e-mail e a sua senha e escolha um PIN para abrir o app neste aparelho.</p>' : `<p>Seus dados ficam num banco SQL no seu projeto do <b>Supabase</b>, e cada linha só é visível para quem entrou com a conta dona dela. Este aparelho só guarda a sessão, cifrada com o seu PIN.</p>
+    ${fixo ? '<p>Cole a chave de acesso da sua planilha e escolha um PIN para abrir o app neste aparelho.</p>' : `<p>Seus dados ficam numa <b>Planilha Google</b> sua, gravados por um Apps Script. Este aparelho só guarda a chave de acesso, cifrada com o seu PIN.</p>
     <ol class="passos">
-      <li>No Supabase, rode o arquivo <code>supabase/schema.sql</code> deste app no <i>SQL Editor</i> (uma vez por projeto).</li>
-      <li>Em <i>Authentication → Users → Add user</i>, crie o seu usuário (e o da outra pessoa, se forem usar casa e viagens).</li>
-      <li>Em <i>Project Settings → API</i>, copie o endereço do projeto e a chave <i>anon</i> (pública).</li>
+      <li>Crie a planilha e cole nela o arquivo <code>apps-script/Code.gs</code> deste app (Extensões → Apps Script).</li>
+      <li>Em <i>Implantar → Nova implantação → App da Web</i>: executar como <i>Eu</i>, acesso para <i>Qualquer pessoa</i>. Copie o endereço que termina em <code>/exec</code>.</li>
+      <li>Na planilha, menu <i>Controle de Cartões → Mostrar a chave de acesso</i>.</li>
     </ol>`}
     <form class="form card" id="f-config" autocomplete="off">
-      ${fixo ? '' : `<label class="campo"><span>Endereço do projeto</span><input class="inp" name="url" required placeholder="https://xxxx.supabase.co" value="${esc(cfg.url || '')}" autocapitalize="off" spellcheck="false" inputmode="url"></label>
-      <label class="campo"><span>Chave anon (pública)</span><input class="inp" name="chave" required value="${esc(cfg.chave || '')}" autocapitalize="off" spellcheck="false"></label>`}
-      <div class="lado">
-        <label class="campo"><span>E-mail</span><input class="inp" name="email" type="email" required autocapitalize="off" spellcheck="false" autocomplete="username"></label>
-        <label class="campo"><span>Senha</span><input class="inp" name="senha" type="password" required autocomplete="current-password"></label>
-      </div>
+      ${fixo ? '' : `<label class="campo"><span>Endereço do App da Web</span><input class="inp" name="url" required placeholder="https://script.google.com/macros/s/…/exec" value="${esc(cfg.url || '')}" autocapitalize="off" spellcheck="false" inputmode="url"></label>`}
+      <label class="campo"><span>Chave de acesso</span><input class="inp" name="chave" type="password" required autocapitalize="off" spellcheck="false" autocomplete="off"></label>
       <div class="lado">
         <label class="campo"><span>PIN deste aparelho</span><input class="inp" name="pin" type="password" inputmode="numeric" minlength="6" required></label>
         <label class="campo"><span>Repita o PIN</span><input class="inp" name="pin2" type="password" inputmode="numeric" minlength="6" required></label>
@@ -124,7 +120,7 @@ function telaPin(erro = '') {
     await carregarDados();
   });
   document.getElementById('b-esqueci').addEventListener('click', () => {
-    if (confirm('Isso apaga o acesso salvo neste aparelho (os dados no Supabase não são afetados). Continuar?')) { S.comp.store.sair(); sessao.sair(); telaConfig(); }
+    if (confirm('Isso apaga o acesso salvo neste aparelho (os dados na planilha não são afetados). Continuar?')) { S.comp.store.sair(); sessao.sair(); telaConfig(); }
   });
 }
 
@@ -140,8 +136,8 @@ async function carregarDados() {
     const { dados } = await S.store.carregar();
     if (!dados) {
       S.dados = dadosVazios(); render();
-      abrirModal(`${cabecalhoModal('Primeiro acesso')}<p>Ainda não há dados desta conta no Supabase.</p>
-        <p class="small">Se você já usava o app com o GitHub, importe o <b>dados.json</b> (baixe do repositório <i>controle-cartoes-dados</i> ou use "Baixar cópia" na versão antiga). Tudo vai para as tabelas, inclusive o que já foi marcado como pago.</p>
+      abrirModal(`${cabecalhoModal('Primeiro acesso')}<p>Ainda não há dados nesta planilha.</p>
+        <p class="small">Se você já usava o app, importe o <b>dados.json</b> (o arquivo de "Baixar cópia (.json)" da versão antiga). Tudo vai para a planilha, inclusive o que já foi marcado como pago.</p>
         <div class="row wrap"><button class="btn pri" data-act="importar-json" data-arg="pessoal">Importar dados.json</button></div>
         <p class="small" style="margin-top:16px">Ou comece do zero. Quais cartões você usa?</p>
         <div class="pilha">${Object.values(CARTOES_MODELO).map((c) => `<label class="check"><input type="checkbox" data-novo-cartao="${c.id}" ${c.id !== 'mercadopago' ? 'checked' : ''}> ${esc(c.nome)} <span class="tiny muted">(fatura em ${formatoFatura(c)})</span></label>`).join('')}</div>
@@ -150,7 +146,7 @@ async function carregarDados() {
     }
     S.dados = migrar(dados); S.sync = 'ok';
   } catch (err) {
-    if (cache?.dados) { S.dados = cache.dados; S.sync = 'erro'; toast(err instanceof ErroLogin ? err.message : 'Sem conexão com o Supabase — mostrando a última cópia deste aparelho.', 5000); }
+    if (cache?.dados) { S.dados = cache.dados; S.sync = 'erro'; toast(err instanceof ErroLogin ? err.message : 'Sem conexão com a planilha — mostrando a última cópia deste aparelho.', 5000); }
     else { app.innerHTML = `<div class="acesso"><p class="erro-txt">${esc(err.message)}</p><button class="btn" data-act="recarregar-pagina">Tentar de novo</button></div>`; return; }
   }
   render();
@@ -177,18 +173,18 @@ async function salvarAgora() {
     S.sync = 'ok';
   } catch (err) {
     if (err instanceof ErroConflito) { S.sync = 'erro'; resolverConflito(); }
-    else { S.sync = 'pendente'; await S.store.marcarPendente(S.dados); toast(err instanceof ErroLogin ? err.message : 'Não consegui salvar no Supabase. Fica guardado aqui e envio quando a conexão voltar.', 5000); }
+    else { S.sync = 'pendente'; await S.store.marcarPendente(S.dados); toast(err instanceof ErroLogin ? err.message : 'Não consegui salvar na planilha. Fica guardado aqui e envio quando a conexão voltar.', 5000); }
   }
   atualizarSync();
 }
 function resolverConflito() {
   abrirModal(`${cabecalhoModal('Dados alterados em outro aparelho')}
-    <p>Os dados no Supabase mudaram depois que este aparelho abriu (provavelmente você mexeu pelo celular e pelo notebook ao mesmo tempo).</p>
+    <p>Os dados na planilha mudaram depois que este aparelho abriu (provavelmente você mexeu pelo celular e pelo notebook ao mesmo tempo).</p>
     <div class="modal-f">
-      <button class="btn" data-act="conflito-github">Usar os do Supabase</button>
+      <button class="btn" data-act="conflito-github">Usar os da planilha</button>
       <button class="btn pri" data-act="conflito-local">Manter os daqui</button>
     </div>
-    <p class="tiny muted">"Usar os do Supabase" descarta a última alteração feita aqui. "Manter os daqui" sobrescreve o que foi feito no outro aparelho.</p>`);
+    <p class="tiny muted">"Usar os da planilha" descarta a última alteração feita aqui. "Manter os daqui" sobrescreve o que foi feito no outro aparelho.</p>`);
 }
 function atualizarSync() {
   const el = document.querySelector('.sync'); if (!el) return;
@@ -268,7 +264,7 @@ async function salvarComp() {
           } catch { /* sem conexão: fica pendente */ }
         }
         if (err instanceof ErroConflito && !c.fila.length) { c.sync = 'erro'; resolverConflitoComp(); }
-        else { c.sync = 'pendente'; await c.store.marcarPendente(c.dados); toast(err instanceof ErroLogin ? err.message : 'Casa e viagens: não consegui salvar no Supabase. Fica guardado aqui e envio quando a conexão voltar.', 5000); }
+        else { c.sync = 'pendente'; await c.store.marcarPendente(c.dados); toast(err instanceof ErroLogin ? err.message : 'Casa e viagens: não consegui salvar na planilha. Fica guardado aqui e envio quando a conexão voltar.', 5000); }
         break;
       }
     }
@@ -278,8 +274,8 @@ async function salvarComp() {
 function resolverConflitoComp() {
   abrirModal(`${cabecalhoModal('Casa e viagens mudaram em outro aparelho')}
     <p>Este aparelho tem alterações feitas sem internet, e casa e viagens também foram alteradas (por você em outro aparelho ou pela outra pessoa).</p>
-    <div class="modal-f"><button class="btn" data-act="comp-usar-github">Usar os do Supabase</button><button class="btn pri" data-act="comp-manter-local">Manter os daqui</button></div>
-    <p class="tiny muted">"Usar os do Supabase" descarta o que foi feito aqui sem internet. "Manter os daqui" sobrescreve o que foi feito lá.</p>`);
+    <div class="modal-f"><button class="btn" data-act="comp-usar-github">Usar os da planilha</button><button class="btn pri" data-act="comp-manter-local">Manter os daqui</button></div>
+    <p class="tiny muted">"Usar os da planilha" descarta o que foi feito aqui sem internet. "Manter os daqui" sobrescreve o que foi feito lá.</p>`);
 }
 
 // ======================= estrutura =======================
@@ -757,7 +753,7 @@ function compIndisponivel() {
   const c = S.comp;
   if (!c.store.configurado) {
     return `<div class="card pilha"><h2>Casa e viagens ficam no espaço do casal</h2>
-      <p class="small" style="margin:6px 0 0">As faturas continuam só suas. Casa e viagens ficam num espaço à parte no Supabase, que vocês dois acessam, cada um com o próprio login.</p>
+      <p class="small" style="margin:6px 0 0">As faturas continuam só suas. Casa e viagens ficam numa aba à parte da mesma planilha. Quem usar o app com a chave de acesso enxerga tudo, inclusive as faturas.</p>
       <button class="btn pri" data-act="nav" data-arg="ajustes">Conectar em Ajustes</button></div>`;
   }
   if (!c.dados) {
@@ -920,7 +916,7 @@ function vAjustes() {
     ${cc.configurado ? `<p class="small" style="margin:6px 0 0">Conectado ao espaço do casal como <b>${esc(cc.cfg.eu)}</b>.${S.comp.erro ? ` <span class="erro-txt">${esc(S.comp.erro)}</span>` : ''}</p>
       ${cc.cfg.codigo ? `<p class="small" style="margin:0">Código para a outra pessoa entrar: <b class="num">${esc(cc.cfg.codigo)}</b></p>` : ''}
       <div class="row wrap"><button class="btn" data-act="comp-recarregar">${icon('refresh')} Atualizar agora</button><button class="btn perigo" data-act="comp-sair">Desconectar casa e viagens</button></div>`
-    : `<p class="small muted" style="margin:6px 0 0">Casa e viagens ficam num espaço do casal no Supabase. Um de vocês cria o espaço e passa o código; o outro entra com o próprio login e esse código.</p>
+    : `<p class="small muted" style="margin:6px 0 0">Casa e viagens ficam numa aba à parte da planilha. Crie o espaço uma vez; nos outros aparelhos, entre com o código dele.</p>
       <form class="form" id="f-comp" autocomplete="off">
         <label class="campo"><span>Seu nome (como o outro vai te ver)</span><input class="inp" name="nome" required></label>
         <div class="seg" role="radiogroup"><label class="check small" style="padding:6px 10px"><input type="radio" name="modo" value="criar" checked> Criar o espaço</label><label class="check small" style="padding:6px 10px"><input type="radio" name="modo" value="entrar"> Entrar com código</label></div>
@@ -960,19 +956,19 @@ function vAjustes() {
   <section class="card form">
     <h2>Cobrança</h2>
     <label class="campo"><span>Cobrar quantos dias antes do vencimento</span><input class="inp" type="number" min="0" max="10" data-chg="dias-cobranca" value="${d.config?.diasAntesCobranca ?? 2}"></label>
-    <p class="tiny muted" style="margin:0">O lembrete automático diário (GitHub Actions, lendo do Supabase) usa esse mesmo número.</p>
+    <p class="tiny muted" style="margin:0">O lembrete automático diário (GitHub Actions; ainda precisa ser ligado à planilha) usa esse mesmo número.</p>
   </section>
   <section class="card pilha">
     <h2>Dados e segurança</h2>
-    <p class="small" style="margin:6px 0 0">Conectado ao Supabase como <b>${esc(sessao.usuario?.email || '')}</b> (${esc((sessao.cfg?.url || '').replace('https://', ''))}). Última gravação: ${d.atualizadoEm ? new Date(d.atualizadoEm).toLocaleString('pt-BR') : '—'}.</p>
+    <p class="small" style="margin:6px 0 0">Conectado à <b>Planilha Google</b>. Última gravação: ${d.atualizadoEm ? new Date(d.atualizadoEm).toLocaleString('pt-BR') : '—'}.</p>
     <div class="row wrap">
-      <button class="btn" data-act="recarregar">${icon('refresh')} Recarregar do Supabase</button>
+      <button class="btn" data-act="recarregar">${icon('refresh')} Recarregar da planilha</button>
       <button class="btn" data-act="backup">Baixar cópia (.json)</button>
       <button class="btn" data-act="bloquear">${icon('lock')} Bloquear agora</button>
       ${S.lembrado ? '<button class="btn" data-act="manter-nao">Pedir o PIN ao abrir</button>' : '<button class="btn" data-act="manter-sim">Manter conectado neste aparelho</button>'}
       <button class="btn perigo" data-act="sair">Desconectar este aparelho</button>
     </div>
-    <p class="tiny muted" style="margin:0">PDFs e CSVs são lidos aqui no aparelho; só os lançamentos vão para o Supabase (CPF, endereço e código de barras da fatura são ignorados). ${S.lembrado ? 'Este aparelho está mantido conectado: abre sem PIN e não trava sozinho. "Bloquear agora" volta a pedir o PIN.' : 'O app trava sozinho depois de 10 minutos em segundo plano.'}</p>
+    <p class="tiny muted" style="margin:0">PDFs e CSVs são lidos aqui no aparelho; só os lançamentos vão para a planilha (CPF, endereço e código de barras da fatura são ignorados). ${S.lembrado ? 'Este aparelho está mantido conectado: abre sem PIN e não trava sozinho. "Bloquear agora" volta a pedir o PIN.' : 'O app trava sozinho depois de 10 minutos em segundo plano.'}</p>
   </section>`;
 }
 
@@ -1809,14 +1805,14 @@ async function abrirPlanilha(f, cartaoPref) {
   const cid = (reNome && (S.dados.cartoes.find((c) => c.id === r.banco) || S.dados.cartoes.find((c) => reNome.test(c.nome))))?.id || cartaoPref;
   modalColar(cid, { ...r, arquivo: f.name });
 }
-// dados.json da versão com GitHub: vira as tabelas no Supabase.
+// dados.json (cópia do app): vira os dados da planilha.
 const arquivoJson = document.getElementById('arquivo-json');
 arquivoJson.addEventListener('change', async () => {
   const f = arquivoJson.files[0]; arquivoJson.value = ''; if (!f) return;
   let d;
   try { d = JSON.parse(await f.text()); } catch { return toast('Não consegui ler esse arquivo.'); }
   if (!d || !Array.isArray(d.lancamentos) || !Array.isArray(d.cartoes) || !Array.isArray(d.pessoas)) return toast('Esse arquivo não parece ser o dados.json do app.', 4000);
-  if (!confirm(`Importar ${d.lancamentos.length} lançamentos, ${d.cartoes.length} cartões e ${d.pessoas.length} pessoas para o Supabase?`)) return;
+  if (!confirm(`Importar ${d.lancamentos.length} lançamentos, ${d.cartoes.length} cartões e ${d.pessoas.length} pessoas para a planilha?`)) return;
   fecharModal(); S.dados = migrar(d); S.store.revisao = null; S.msgSalvar = 'app: dados importados';
   S.sync = 'salvando'; render(); await salvarAgora(); render(); carregarComp();
   if (S.sync === 'ok') toast('Dados importados.');
@@ -1885,7 +1881,7 @@ const ACOES = {
   'viagem-voltar': () => { S.viagemSel = null; render(); },
   'item-form': (a) => { const [vid, iid, cat] = a.split('|'); modalItem(vid, iid || null, cat || null); },
   'comp-recarregar': async () => { S.comp.erro = ''; await carregarComp({ forcar: S.comp.sync !== 'pendente' }); if (!S.comp.erro) toast('Casa e viagens atualizadas.'); },
-  'comp-sair': () => { if (confirm('Desconectar casa e viagens deste aparelho? O espaço do casal continua no Supabase e você pode entrar de novo com o código.')) { S.comp.store.sair(); S.comp.dados = null; S.comp.fila = []; render(); } },
+  'comp-sair': () => { if (confirm('Desconectar casa e viagens deste aparelho? O espaço do casal continua na planilha e você pode entrar de novo com o código.')) { S.comp.store.sair(); S.comp.dados = null; S.comp.fila = []; render(); } },
   'comp-usar-github': async () => { fecharModal(); S.comp.dados = null; S.comp.fila = []; S.comp.sync = 'ok'; await S.comp.store.gravarCache({ dados: null, revisao: null, pendente: false }); await carregarComp({ forcar: true }); },
   'comp-manter-local': async () => { fecharModal(); try { await S.comp.store.carregar(); } catch { /* segue */ } S.comp.msg = 'app: mantidos os dados deste aparelho'; await salvarComp(); },
   'cartao-add': (a) => { if (!CARTOES_MODELO[a]) return; mutar((dd) => { if (!dd.cartoes.some((c) => c.id === a)) dd.cartoes.push(structuredClone(CARTOES_MODELO[a])); }, 'app: cartão adicionado'); },
@@ -1893,7 +1889,7 @@ const ACOES = {
   'manter-sim': async () => { await manterConectado(true); S.manterScroll = true; render(); toast('Este aparelho vai abrir sem pedir o PIN.'); },
   'manter-nao': async () => { await manterConectado(false); S.manterScroll = true; render(); toast('O PIN volta a ser pedido ao abrir.'); },
   bloquear: async () => { await manterConectado(false); sessao.bloquear(); S.comp.dados = null; S.dados = null; telaPin(); },
-  sair: () => { if (confirm('Desconectar este aparelho? Você vai precisar do e-mail e da senha de novo. Os dados no Supabase continuam lá.')) { S.comp.store.sair(); sessao.sair(); S.comp.dados = null; S.dados = null; telaConfig(); } },
+  sair: () => { if (confirm('Desconectar este aparelho? Você vai precisar da chave de acesso de novo. Os dados na planilha continuam lá.')) { S.comp.store.sair(); sessao.sair(); S.comp.dados = null; S.dados = null; telaConfig(); } },
 };
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]'); if (!el) return;
