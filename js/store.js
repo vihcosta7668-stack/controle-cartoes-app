@@ -1,14 +1,15 @@
-// Armazenamento: tabelas SQL no Supabase (ver supabase/schema.sql), lidas e gravadas pelas funções
-// carregar_pessoal/salvar_pessoal e carregar_comp/salvar_comp. O login é o do Supabase (e-mail e senha);
-// a sessão fica no aparelho apenas cifrada (AES-GCM) com uma chave derivada do seu PIN.
+// Armazenamento: uma Planilha Google, lida e gravada por um Apps Script (ver apps-script/Code.gs) com as
+// mesmas funções de antes (carregar_pessoal/salvar_pessoal e carregar_comp/salvar_comp). O acesso é por uma
+// chave que o script confere; ela fica no aparelho apenas cifrada (AES-GCM) com uma chave derivada do seu PIN.
 
 const K = {
-  cfg: 'cc_sb_cfg', ses: 'cc_sb_ses', cache: 'cc_sb_cache',
-  comp: 'cc_sb_comp', compCache: 'cc_sb_comp_cache',
+  cfg: 'cc_gs_cfg', ses: 'cc_gs_ses', cache: 'cc_gs_cache',
+  comp: 'cc_gs_comp', compCache: 'cc_gs_comp_cache',
 };
-// Chaves da versão com GitHub: apagadas quando este aparelho entra no Supabase.
-const ANTIGAS = ['cc_cfg', 'cc_tok', 'cc_cache', 'cc_comp_cfg', 'cc_comp_tok', 'cc_comp_cache'];
-import { SUPABASE } from './config.js';
+// Chaves das versões com GitHub e com Supabase: apagadas quando este aparelho entra na planilha.
+const ANTIGAS = ['cc_cfg', 'cc_tok', 'cc_cache', 'cc_comp_cfg', 'cc_comp_tok', 'cc_comp_cache',
+  'cc_sb_cfg', 'cc_sb_ses', 'cc_sb_cache', 'cc_sb_comp', 'cc_sb_comp_cache'];
+import { PLANILHA } from './config.js';
 
 const ITER = 310000;
 
@@ -55,58 +56,35 @@ export class ErroConflito extends Error {}
 export class ErroLogin extends Error {}
 
 function normalizarUrl(url) {
-  const u = String(url || '').trim().replace(/\/+$/, '');
-  if (!/^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(u)) throw new Error('Use o endereço do projeto no formato https://xxxx.supabase.co (Project Settings → API).');
-  return u.toLowerCase();
+  const u = String(url || '').trim();
+  if (!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(u)) throw new Error('Use o endereço do App da Web, no formato https://script.google.com/macros/s/…/exec (termina em /exec).');
+  return u;
 }
-const msgErro = (j, padrao) => j?.msg || j?.message || j?.error_description || j?.error || padrao;
 
-// ======================= sessão (login + PIN) =======================
+// ======================= sessão (chave de acesso + PIN) =======================
 export class Sessao {
-  constructor() { this.cfg = lsGet(K.cfg); this.key = null; this.ses = null; this._renovando = null; }
+  constructor() { this.cfg = lsGet(K.cfg); this.key = null; this.ses = null; }
 
   get configurado() { return !!(this.cfg && lsGet(K.ses)); }
   get desbloqueado() { return !!this.ses; }
-  get usuario() { return this.ses?.user || this.cfg?.user || null; }
+  get usuario() { return this.cfg ? { email: 'Planilha Google' } : null; }
 
-  async auth(caminho, corpo) {
-    const r = await fetch(`${this.cfg.url}/auth/v1/${caminho}`, {
-      method: 'POST', cache: 'no-store',
-      headers: { apikey: this.cfg.chave, 'Content-Type': 'application/json' },
-      body: JSON.stringify(corpo),
-    });
-    const j = await r.json().catch(() => null);
-    return { r, j };
-  }
-
-  // Primeiro acesso neste aparelho: entra com e-mail e senha e guarda a sessão cifrada pelo PIN.
-  async entrar({ url, chave, email, senha, pin }) {
+  // Primeiro acesso neste aparelho: confere a chave no script e guarda tudo cifrado pelo PIN.
+  async entrar({ url, chave, pin }) {
     if (!pin || pin.length < 6) throw new Error('Use um PIN/senha com pelo menos 6 caracteres.');
-    this.cfg = { url: normalizarUrl(url || SUPABASE.url), chave: String(chave || SUPABASE.chave || '').trim() };
-    if (!this.cfg.chave) throw new Error('Cole a chave anon (pública) do projeto.');
-    let resp;
-    try { resp = await this.auth('token?grant_type=password', { email: String(email).trim(), password: senha }); }
-    catch { throw new Error('Não consegui falar com o Supabase. Confira o endereço do projeto e a internet.'); }
-    const { r, j } = resp;
-    if (r.status === 401 && /api key/i.test(msgErro(j, ''))) throw new Error('Chave anon inválida para esse projeto.');
-    if (r.status === 400 || r.status === 401) throw new Error(/confirm/i.test(msgErro(j, '')) ? 'Confirme o e-mail antes de entrar (ou marque o usuário como confirmado no Supabase).' : 'E-mail ou senha incorretos.');
-    if (!r.ok) throw new Error(`Supabase respondeu ${r.status}: ${msgErro(j, '')}`);
-    this.ses = this.sessaoDe(j);
+    const k = String(chave || '').trim();
+    if (!k) throw new Error('Cole a chave de acesso.');
+    this.cfg = { url: normalizarUrl(url || PLANILHA.url) };
+    this.ses = { chave: k };
+    await this.rpc('ping'); // erro de chave ou de endereço aparece aqui
     const salt = crypto.getRandomValues(new Uint8Array(16));
     this.key = await derivar(pin, salt);
-    this.cfg.user = this.ses.user; this.cfg.salt = b64(salt);
+    this.cfg.salt = b64(salt);
     lsSet(K.cfg, this.cfg);
     await this.guardar();
     ANTIGAS.forEach(lsDel);
   }
 
-  sessaoDe(j) {
-    return {
-      access_token: j.access_token, refresh_token: j.refresh_token,
-      expires_at: j.expires_at || Math.floor(Date.now() / 1000) + (j.expires_in || 3600),
-      user: { id: j.user?.id, email: j.user?.email },
-    };
-  }
   async guardar() { if (this.key && this.ses) lsSet(K.ses, await cifrar(this.key, JSON.stringify(this.ses))); }
   async lerGuardada(key = this.key) {
     const b = lsGet(K.ses); if (!b || !key) return null;
@@ -134,47 +112,27 @@ export class Sessao {
     return true;
   }
 
-  // O Supabase troca o refresh token a cada renovação e derruba a sessão se um token velho for reusado.
-  // Por isso: uma renovação por vez, e antes de renovar confere se outra aba já renovou e guardou.
-  async token() {
+  // O script responde sempre 200 com { ok, r } ou { ok:false, codigo, msg }. O corpo vai como text/plain
+  // para o navegador não fazer a checagem prévia (CORS), que o Apps Script não responde.
+  async rpc(nome, args = {}) {
     if (!this.ses) throw new ErroLogin('App bloqueado.');
-    if (this.ses.expires_at - 60 > Date.now() / 1000) return this.ses.access_token;
-    await this.renovar();
-    return this.ses.access_token;
-  }
-  renovar() {
-    this._renovando ||= (async () => {
-      try {
-        const g = await this.lerGuardada().catch(() => null);
-        if (g && g.expires_at > this.ses.expires_at) { this.ses = g; if (g.expires_at - 60 > Date.now() / 1000) return; }
-        const { r, j } = await this.auth('token?grant_type=refresh_token', { refresh_token: this.ses.refresh_token });
-        if (r.status === 400 || r.status === 401) throw new ErroLogin('Sua sessão no Supabase expirou. Desconecte este aparelho e entre de novo.');
-        if (!r.ok) throw new Error(`Supabase respondeu ${r.status}.`);
-        this.ses = this.sessaoDe(j);
-        await this.guardar();
-      } finally { this._renovando = null; }
-    })();
-    return this._renovando;
-  }
-
-  async rpc(nome, args = {}, tentativa = 0) {
-    const r = await fetch(`${this.cfg.url}/rest/v1/rpc/${nome}`, {
-      method: 'POST', cache: 'no-store',
-      headers: { apikey: this.cfg.chave, Authorization: `Bearer ${await this.token()}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(args),
-    });
-    if (r.status === 401 && tentativa === 0) { this.ses.expires_at = 0; return this.rpc(nome, args, 1); }
-    const texto = await r.text();
-    const j = texto ? JSON.parse(texto) : null;
-    if (r.status === 409) throw new ErroConflito('Os dados foram alterados em outro aparelho.');
-    if (r.status === 401) throw new ErroLogin('Sua sessão no Supabase expirou. Desconecte este aparelho e entre de novo.');
-    if (r.status === 404 && /function|schema cache/i.test(msgErro(j, ''))) throw new Error('As tabelas do app ainda não existem no Supabase. Rode o arquivo supabase/schema.sql no SQL Editor.');
-    if (!r.ok) throw new Error(msgErro(j, `Erro no Supabase (${r.status}).`));
-    return j;
+    let resp;
+    try {
+      resp = await fetch(this.cfg.url, {
+        method: 'POST', cache: 'no-store', redirect: 'follow',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ chave: this.ses.chave, fn: nome, args }),
+      });
+    } catch { throw new Error('Não consegui falar com a planilha. Confira a internet e o endereço do App da Web.'); }
+    const texto = await resp.text();
+    let j; try { j = JSON.parse(texto); } catch { throw new Error('A planilha não respondeu como esperado. Confira se o App da Web está implantado com acesso para "Qualquer pessoa".'); }
+    if (j.ok) return j.r ?? null;
+    if (j.codigo === 'conflito') throw new ErroConflito(j.msg);
+    if (j.codigo === 'auth') throw new ErroLogin('Chave de acesso inválida. Confira a chave no menu "Controle de Cartões" da planilha.');
+    throw new Error(j.msg || 'Erro na planilha.');
   }
 
   sair() {
-    if (this.ses && this.cfg) this.token().then((t) => fetch(`${this.cfg.url}/auth/v1/logout`, { method: 'POST', headers: { apikey: this.cfg.chave, Authorization: `Bearer ${t}` } })).catch(() => {});
     this.bloquear(); this.esquecer();
     Object.values(K).forEach(lsDel);
     this.cfg = null;
@@ -196,7 +154,7 @@ export class Store {
   lerCache() { return this.s.lerCacheDe(K.cache); }
   gravarCache(obj) { return this.s.gravarCacheEm(K.cache, obj); }
 
-  // Retorna { dados } ou { dados: null } se este usuário ainda não tem dados no Supabase.
+  // Retorna { dados } ou { dados: null } se este usuário ainda não tem dados na planilha.
   async carregar() {
     const r = await this.s.rpc('carregar_pessoal');
     if (!r) { this.revisao = null; return { dados: null }; }
