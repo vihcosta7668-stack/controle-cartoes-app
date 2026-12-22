@@ -67,6 +67,19 @@ Ao marcar um gasto de viagem como comprado no cartão, o app lança a 1ª parcel
 
 Em *Ajustes → Renda e compromissos* ficam os dois pagamentos do mês (adiantamento e salário): o valor que cai na conta, já sem os descontos do holerite, e o dia (dia do mês ou N-ésimo dia útil; dia fixo no fim de semana conta na sexta anterior, feriados não). No Resumo, cada pagamento aparece com as faturas que vencem até o pagamento seguinte, a sua parte de cada uma, as contas fixas e a casa (no pagamento escolhido) e quanto sobra. Se ainda te devem nessas faturas, mostra quanto você precisa adiantar caso não paguem antes do vencimento. Com os dois pagamentos preenchidos, a renda do mês passa a ser a soma deles (também na checagem "cabe no bolso").
 
+## Como o planejamento calcula
+
+Tela **Planejamento** (no celular, em *Mais* ou pelo atalho *Planejar* no Início). Você informa o saldo da conta, o limite por dia, a reserva e os cartões do dia a dia; cartões, faturas, parcelas, assinaturas, divisões e salários vêm do app.
+
+- Compra no cartão não mexe no saldo no dia: ele só muda quando a fatura é paga.
+- De hoje em diante, cada dia soma o limite diário na fatura do cartão indicado (o que faz a compra vencer mais longe, pelo fechamento e vencimento de *Ajustes*). O que já foi lançado vem da própria fatura.
+- Entra só a sua parte de cada fatura. O que os outros devem aparece como aviso.
+- O que entra ou vence no mesmo dia em que o saldo foi conferido conta como já incluído nele.
+- *Posso comprar?* responde **Pode comprar** (mantém a reserva), **Cabe, mas usa a reserva** (fica positivo) ou **Não cabe** (fica negativo), olhando os dias em que a compra muda o saldo, até 24 meses.
+- A projeção vai até o fim do 4º mês seguinte. O que você configura é salvo junto dos dados do app (sem aba própria na planilha).
+
+Testes (dados inventados): `node --test tests/planejamento.test.mjs`. Se o Node reclamar de `import` em `js/`, rode numa cópia com um `package.json` contendo `{"type":"module"}`.
+
 ## Como as faturas entram
 
 - **Nubank**: exporte a fatura em CSV (`Nubank_AAAA-MM-DD.csv`; a data do nome é o vencimento) e importe. Pode reimportar quantas vezes quiser no mês: o que você marcou é mantido.
@@ -85,6 +98,7 @@ Em *Ajustes → Renda e compromissos* ficam os dois pagamentos do mês (adiantam
 | `js/planos.js` | casa, viagens e a checagem "cabe no bolso" |
 | `js/importer.js` | junta a fatura importada com os dados existentes |
 | `js/calc.js` | faturas, previsões, quem me deve, grupos, cobranças |
+| `js/planejamento.js` | planejamento: limite por dia, cartão do dia, saldo projetado e teste de compra |
 | `js/pix.js` | Pix copia e cola (BR Code) com valor |
 | `js/config.js` | endereço do App da Web do Apps Script (opcional) |
 | `js/store.js` | chamadas ao Apps Script e cifra da chave de acesso pelo PIN |
