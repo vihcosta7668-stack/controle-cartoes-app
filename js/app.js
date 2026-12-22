@@ -2,11 +2,12 @@ import { Sessao, Store, StoreComp, ErroConflito, ErroLogin } from './store.js';
 import { PLANILHA } from './config.js';
 import {
   hoje as hojeISO, brl, num, dataBR, diaMes, mesCurto, difDias, addMeses, round2, cents, parseValor,
-  detectaParcela, raizDesc, uid, slug, partes, ymd, diasNoMes,
+  detectaParcela, raizDesc, uid, slug, partes, ymd, diasNoMes, addDias, difMeses,
 } from './util.js';
 import * as C from './calc.js';
 import { parseNubankCSV, parsePDFFatura, lerPaginasPDF, parseTextoLancamentos, parseXlsxFatura } from './parsers.js';
 import * as PL from './planos.js';
+import * as PN from './planejamento.js';
 import { importarFatura, classificarNovo } from './importer.js';
 import { esc, icon, toast, abrirModal, fecharModal, cabecalhoModal, chipCartao, graficoBarras, ligarGraficos } from './ui.js';
 
@@ -19,6 +20,7 @@ const S = {
   // casa e viagens: espaço do casal na planilha
   comp: { store: new StoreComp(sessao), dados: null, sync: 'ok', timer: null, fila: [], msg: '', erro: '' },
   viagemSel: null,
+  plano: { mes: null, compra: {}, res: null }, // mês do calendário e a compra em teste
 };
 const app = document.getElementById('app');
 
@@ -280,7 +282,7 @@ function resolverConflitoComp() {
 
 // ======================= estrutura =======================
 const NAV = [
-  ['resumo', 'Início', 'home'], ['faturas', 'Faturas', 'card'], ['pessoas', 'Me devem', 'people'], ['grupos', 'Grupos', 'group'], ['futuro', 'Futuro', 'chart'],
+  ['resumo', 'Início', 'home'], ['faturas', 'Faturas', 'card'], ['plano', 'Planejamento', 'calendario'], ['pessoas', 'Me devem', 'people'], ['grupos', 'Grupos', 'group'], ['futuro', 'Futuro', 'chart'],
   ['casa', 'Casa', 'obra'], ['viagens', 'Viagens', 'aviao'],
 ];
 // No celular a barra de baixo tem 4 telas + "Mais"; as outras abrem num painel.
@@ -292,8 +294,8 @@ function modalMais() {
 function render() {
   if (!S.dados) return;
   const cobr = C.cobrancasDevidas(S.dados, S.hoje, S.dados.config?.diasAntesCobranca ?? 2).length;
-  const views = { resumo: vResumo, faturas: vFaturas, pessoas: vPessoas, grupos: vGrupos, futuro: vFuturo, casa: vCasa, viagens: vViagens, ajustes: vAjustes };
-  const titulo = { resumo: 'Início', faturas: 'Faturas', pessoas: 'Me devem', grupos: 'Compras em grupo', futuro: 'Parcelas e próximos meses', casa: 'Nossa casa', viagens: 'Viagens', ajustes: 'Ajustes' }[S.view];
+  const views = { resumo: vResumo, faturas: vFaturas, pessoas: vPessoas, grupos: vGrupos, futuro: vFuturo, casa: vCasa, viagens: vViagens, ajustes: vAjustes, plano: vPlano };
+  const titulo = { resumo: 'Início', faturas: 'Faturas', pessoas: 'Me devem', grupos: 'Compras em grupo', futuro: 'Parcelas e próximos meses', casa: 'Nossa casa', viagens: 'Viagens', ajustes: 'Ajustes', plano: 'Planejamento financeiro' }[S.view];
   const navBtn = ([id, nome, ic]) => `<button data-act="nav" data-arg="${id}" ${S.view === id ? 'aria-current="page"' : ''}>${icon(ic)}<span>${nome}</span>${id === 'pessoas' && cobr ? `<span class="badge-dot">${cobr}</span>` : ''}</button>`;
   const y = window.scrollY;
   app.innerHTML = `<div class="shell">
@@ -396,6 +398,7 @@ function vResumo() {
       <button data-act="novo-lanc"><span class="circ">${icon('plus')}</span>Lançar</button>
       <button data-act="nav" data-arg="pessoas"><span class="circ">${icon('chat')}${cobr.length ? `<i class="badge-dot">${cobr.length}</i>` : ''}</span>Cobrar</button>
       <button data-act="nav" data-arg="futuro"><span class="circ">${icon('chart')}</span>Futuro</button>
+      <button data-act="nav" data-arg="plano"><span class="circ">${icon('calendario')}</span>Planejar</button>
     </div>
   </section>
   ${cobr.length ? `<div class="alerta warn"><div class="grow"><b>${cobr.length} cobrança${cobr.length > 1 ? 's' : ''} para fazer</b><br><span class="small">${esc(cobr.map((c) => nome(c.pessoa)).slice(0, 5).join(', '))}${cobr.length > 5 ? '…' : ''}</span></div><button class="btn sm" data-act="nav" data-arg="pessoas">Ver</button></div>` : ''}
@@ -972,6 +975,451 @@ function vAjustes() {
   </section>`;
 }
 
+// ======================= PLANEJAMENTO =======================
+const SEMANA = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+const MESES_LONGOS = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
+const diaDaSemana = (iso) => { const { y, m, d } = partes(iso); return new Date(Date.UTC(y, m - 1, d)).getUTCDay(); };
+const corCartao = (c) => esc(c?.cor || '#5f6168');
+const sinal = (v) => `${v < 0 ? '−' : '+'} ${brl(Math.abs(v))}`;
+const mutarPlano = (fn, msg) => {
+  S.manterScroll = true;
+  mutar((dd) => { const p = PN.planoDe(dd); fn(p, dd); dd.planejamento = p; }, msg);
+};
+
+function vPlano() {
+  const falta = PN.pendenciasConfig(S.dados);
+  if (falta.length) {
+    const rot = { saldo: 'o saldo da conta', porDia: 'o limite por dia', cartoesUso: 'os cartões do dia a dia', salario: 'o adiantamento e o salário (em Ajustes)' };
+    return `<div class="card pilha"><h2>Planeje o dinheiro dia a dia</h2>
+      <p class="small" style="margin:6px 0 0">Veja quanto gastar por dia, qual cartão usar, quando pagar cada fatura e teste uma compra antes de fazer.</p>
+      <p class="small muted">Falta informar: ${falta.map((k) => rot[k]).join(', ')}.</p>
+      <div class="row wrap"><button class="btn pri" data-act="plano-config">Configurar</button>${falta.includes('salario') ? '<button class="btn" data-act="nav" data-arg="ajustes">Abrir Ajustes</button>' : ''}</div></div>`;
+  }
+  const r = PN.projetar(S.dados, S.hoje);
+  return `${hojeHTML(r)}${alertasPlanoHTML(r)}${calendarioHTML(r)}${compraHTML()}${pagamentosHTML(r)}
+  <section class="card"><div class="card-h" style="margin:0"><div class="grow"><h2>Configurar</h2><div class="tiny muted">Saldo, limite, reserva, contas mensais, reposições e outras entradas</div></div><button class="btn" data-act="plano-config">${icon('gear')} Abrir</button></div></section>`;
+}
+
+function hojeHTML(r) {
+  const h = r.dias[0];
+  const troca = r.dias.find((d) => d.troca);
+  const fat = r.faturas.find((f) => f.data >= S.hoje);
+  const max = PN.maximoPorDia(S.dados, S.hoje);
+  const acima = r.plano.porDia > max;
+  const li = (t, sub, v) => `<li><div class="desc"><b>${t}</b><small style="white-space:normal">${sub}</small></div><div class="valor">${v}</div></li>`;
+  return `<section class="hero">
+    <div class="hero-rot">Hoje você pode gastar</div>
+    <div class="hero-val num" style="margin-bottom:0">${brl(h.pode)}</div>
+    <div class="hero-rot">no ${esc(h.cartao.nome)}</div>
+  </section>
+  <section class="card"><ul class="lista">
+    ${li('Próxima troca de cartão', troca ? `${diaMes(troca.data)}, passa para o ${esc(troca.cartao.nome)}` : 'nenhuma no período', troca ? diaMes(troca.data) : '—')}
+    ${li('Próxima fatura', fat ? `${esc(fat.cartao.nome)}, pagar em ${diaMes(fat.data)}` : 'nenhuma no período', fat ? brl(fat.valor) : '—')}
+    ${li('Menor saldo previsto', `em ${diaMes(r.menor.data)}`, brl(r.menor.saldo))}
+    ${li('Máximo por dia', `mantém a reserva de ${brl(r.plano.reserva)}`, brl(max))}
+  </ul>${acima ? `<div class="alerta warn small" style="margin-top:10px"><div class="grow">Seu limite de ${brl(r.plano.porDia)} por dia é maior que o máximo de ${brl(max)}.</div></div>` : ''}</section>`;
+}
+
+function alertasPlanoHTML(r) {
+  const out = [];
+  const alerta = (cls, texto, botoes = '') => out.push(`<div class="alerta ${cls}" style="flex-wrap:wrap"><div class="grow small" style="min-width:180px">${texto}</div>${botoes}</div>`);
+  const neg = r.dias.find((d) => d.saldo < 0);
+  if (neg) alerta('bad', `Saldo negativo previsto em <b>${diaMes(neg.data)}</b>: faltam ${brl(-neg.saldo)}.`);
+  if (r.plano.saldoEm < S.hoje) alerta('warn', `Saldo conferido em ${diaMes(r.plano.saldoEm)}. Atualize para o plano ficar certo.`, '<button class="btn" data-act="plano-config">Atualizar</button>');
+  const limite = addDias(S.hoje, 15);
+  for (const f of r.faturas.filter((x) => x.pendente > 0.009 && x.venc >= S.hoje && x.venc <= limite)) {
+    alerta('warn', `${esc(f.cartao.nome)} vence em ${diaMes(f.venc)}. Precisam te pagar: ${f.pessoas.map((p) => `${esc(nome(p.pessoa))} ${brl(p.falta)}`).join(', ')}.`, '<button class="btn" data-act="nav" data-arg="pessoas">Me devem</button>');
+  }
+  for (const x of r.dias[0].reposicoes.filter((z) => z.atrasada)) alerta('warn', `Reposição atrasada: ${esc(x.desc)}. Se já comprou, atualize a quantidade.`, '<button class="btn" data-act="plano-config">Atualizar</button>');
+  for (const x of r.plano.compras.filter((z) => z.data < S.hoje)) {
+    alerta('info', `${esc(x.desc)} (${brl(x.valor)}) estava planejada para ${diaMes(x.data)}.`, `<button class="btn" data-act="plano-comprei" data-arg="${esc(x.id)}">Já comprei</button><button class="btn" data-act="plano-tirar" data-arg="${esc(x.id)}">Não comprei</button>`);
+  }
+  return out.join('');
+}
+
+// O que marca um dia no calendário: sempre ícone e texto, nunca só cor.
+function marcasDoDia(d, reserva) {
+  const m = [];
+  if (d.troca) m.push(['troca', 'Troca', 'troca de cartão']);
+  if (d.eventos.some((e) => e.tipo === 'fatura')) m.push(['card', 'Fatura', 'pagar fatura']);
+  if (d.eventos.some((e) => e.tipo === 'entra')) m.push(['plus', 'Entra', 'entra dinheiro']);
+  if (d.reposicoes.length) m.push(['refresh', 'Repor', 'reposição']);
+  if (d.saldo < 0) m.push(['alerta', 'Negativo', 'saldo negativo']);
+  else if (d.saldo < reserva) m.push(['alerta', 'Reserva', 'saldo abaixo da reserva']);
+  return m;
+}
+
+function calendarioHTML(r) {
+  const primeiro = S.hoje.slice(0, 7); const ultimo = r.fim.slice(0, 7);
+  const ym = S.plano.mes >= primeiro && S.plano.mes <= ultimo ? S.plano.mes : primeiro;
+  const { y, m } = partes(ym + '-01');
+  const reserva = Number(r.plano.reserva) || 0;
+  const porData = new Map(r.dias.map((d) => [d.data, d]));
+  const celulas = Array.from({ length: (diaDaSemana(ym + '-01') + 6) % 7 }, () => '<span></span>');
+  const lista = [];
+  for (let k = 1; k <= diasNoMes(y, m); k++) {
+    const data = ymd(y, m, k); const d = porData.get(data);
+    if (!d) { celulas.push(`<span class="cal-dia fora">${k}</span>`); continue; }
+    const marcas = marcasDoDia(d, reserva);
+    const rotulo = `${k} de ${MESES_LONGOS[m - 1]}, cartão ${d.cartao.nome}, pode gastar ${brl(d.pode)}, saldo ${brl(d.saldo)}${marcas.length ? ', ' + marcas.map((x) => x[2]).join(', ') : ''}`;
+    celulas.push(`<button class="cal-dia${d.saldo < 0 ? ' ruim' : d.saldo < reserva ? ' baixo' : ''}${data === S.hoje ? ' hoje' : ''}" style="--cor:${corCartao(d.cartao)}" data-act="plano-dia" data-arg="${data}" aria-label="${esc(rotulo)}">
+      <span class="cal-n">${k}</span><span class="cal-faixa"></span>
+      <span class="cal-val"><b class="num">${num(d.pode)}</b><small class="num">${num(d.saldo)}</small></span>
+      <span class="cal-marc">${marcas.map(([ic, t]) => `<span>${icon(ic)}<span class="m-txt">${t}</span></span>`).join('')}</span></button>`);
+    const itens = [
+      d.troca ? `Troca para o ${d.cartao.nome}` : null,
+      ...d.eventos.filter((e) => e.tipo !== 'sai').map((e) => (e.tipo === 'fatura' ? `Pagar ${e.desc.replace('Fatura', 'fatura')} ${brl(-e.valor)}` : `Entra ${brl(e.valor)} (${e.desc})`)),
+      ...d.reposicoes.map((x) => `Repor ${x.desc}`),
+    ].filter(Boolean);
+    if (itens.length) lista.push(`<li class="click" data-act="plano-dia" data-arg="${data}" tabindex="0" role="button"><div class="desc"><b>${diaMes(data)} · ${SEMANA[diaDaSemana(data)]}</b><small style="white-space:normal">${esc(itens.join(' · '))}</small></div>${icon('chev')}</li>`);
+  }
+  const vizinho = (n) => addMeses(ym + '-01', n).slice(0, 7);
+  const seta = (n, rot) => `<button class="btn icone" data-act="plano-mes" data-arg="${vizinho(n)}" aria-label="${rot}" ${vizinho(n) < primeiro || vizinho(n) > ultimo ? 'disabled' : ''}><span style="display:inline-flex${n < 0 ? ';transform:rotate(180deg)' : ''}">${icon('chev')}</span></button>`;
+  const usados = [...new Map(r.dias.map((d) => [d.cartao.id, d.cartao])).values()];
+  return `<section class="card cal-card">
+    <div class="card-h">${seta(-1, 'Mês anterior')}<h2 class="grow" style="text-align:center">${MESES_LONGOS[m - 1][0].toUpperCase() + MESES_LONGOS[m - 1].slice(1)} de ${y}</h2>${seta(1, 'Próximo mês')}</div>
+    <div class="cal">${[1, 2, 3, 4, 5, 6, 0].map((w) => `<span class="cal-sem">${SEMANA[w]}</span>`).join('')}${celulas.join('')}</div>
+    <div class="row wrap tiny muted" style="margin-top:10px">${usados.map(chipCartao).join('')}</div>
+    <div class="cal-legenda tiny muted">${[['troca', 'troca de cartão'], ['card', 'pagar fatura'], ['plus', 'entra dinheiro'], ['refresh', 'reposição'], ['alerta', 'abaixo da reserva ou negativo']].map(([ic, t]) => `<span>${icon(ic)} ${t}</span>`).join('')}</div>
+    <p class="tiny muted cal-ajuda" style="margin:6px 0 0">Em cada dia: quanto gastar e o saldo no fim do dia.</p>
+    <ul class="lista cal-lista">${lista.join('') || '<li class="vazio">Nada marcado neste mês.</li>'}</ul>
+  </section>`;
+}
+
+// De onde vem o valor de uma fatura no plano.
+function detalheFatura(f) {
+  const linha = (t, v) => `<li><div class="desc">${t}</div><div class="valor">${brl(v)}</div></li>`;
+  return `<ul class="lista">${linha('Já certo (lançado, parcelas e assinaturas)', f.certo)}${linha('Dia a dia (limite diário)', f.dia)}${linha('Reposição', f.reposicao)}${linha('Compras planejadas', f.compras)}
+    <li><div class="desc"><b>Total (sua parte)</b></div><div class="valor">${brl(f.valor)}</div></li></ul>
+    ${f.pendente > 0.009 ? `<p class="small muted">Os outros ainda devem ${brl(f.pendente)} desta fatura. Isso não entra na conta acima.</p>` : ''}`;
+}
+
+function modalDia(data) {
+  const r = PN.projetar(S.dados, S.hoje);
+  const d = r.dias.find((x) => x.data === data); if (!d) return;
+  const venc = C.vencDaCompra(d.cartao, data);
+  const li = (t, sub, v = '') => `<li><div class="desc"><b>${t}</b>${sub ? `<small style="white-space:normal">${sub}</small>` : ''}</div><div class="valor">${v}</div></li>`;
+  abrirModal(`${cabecalhoModal(`${SEMANA[diaDaSemana(data)]}, ${dataBR(data)}`)}
+    <ul class="lista">
+      ${li(`Cartão: ${esc(d.cartao.nome)}`, `Uma compra neste dia cai na fatura que vence em ${dataBR(venc)}.`)}
+      ${li('Pode gastar', data === S.hoje ? 'já descontado o que foi lançado hoje' : '', brl(d.pode))}
+      ${d.reposicoes.map((x) => li(`Repor ${esc(x.desc)}`, `${x.atrasada ? 'atrasado · ' : ''}no ${esc(x.cartao.nome)}`, brl(x.valor))).join('')}
+      ${d.eventos.map((e) => li(esc(e.desc), `saldo depois: ${brl(e.saldo)}`, sinal(e.valor))).join('')}
+      ${li('Saldo no fim do dia', '', brl(d.saldo))}
+    </ul>
+    ${d.eventos.filter((e) => e.fatura).map((e) => `<div class="sec-tit">${esc(e.desc)} · vence ${diaMes(e.fatura.venc)}</div>${detalheFatura(e.fatura)}`).join('')}`);
+}
+
+function modalFaturaPlano(arg) {
+  const [cid, venc] = arg.split('|');
+  const f = PN.projetar(S.dados, S.hoje).faturas.find((x) => x.cartao.id === cid && x.venc === venc); if (!f) return;
+  abrirModal(`${cabecalhoModal(`${f.cartao.nome}, vence ${dataBR(venc)}`)}${detalheFatura(f)}`);
+}
+
+// ---------- posso comprar? ----------
+function compraHTML() {
+  const c = S.plano.compra;
+  const data = c.data || S.hoje;
+  const sugerido = c.cartaoManual && c.cartao ? c.cartao : PN.cartaoDoDia(S.dados, data)?.id;
+  const planejadas = PN.planoDe(S.dados).compras;
+  const res = S.plano.res?.dados === S.dados ? S.plano.res.html : ''; // resultado antigo some quando os dados mudam
+  return `<section class="card">
+    <div class="card-h"><h2>Posso comprar?</h2></div>
+    <form class="form" id="f-compra" autocomplete="off" novalidate>
+      <label class="campo"><span>O que é</span><input class="inp" name="desc" value="${esc(c.desc || '')}" placeholder="ex.: fone de ouvido"></label>
+      <div class="lado"><label class="campo"><span>Valor (R$)</span><input class="inp" name="valor" inputmode="decimal" value="${esc(c.valor || '')}"></label>
+      <label class="campo"><span>Parcelas</span><input class="inp" name="vezes" type="number" min="1" max="48" value="${esc(c.vezes || 1)}"></label></div>
+      <label class="campo"><span>Cartão</span><select class="inp" name="cartao" data-chg="plano-cartao">${S.dados.cartoes.map((x) => `<option value="${x.id}" ${x.id === sugerido ? 'selected' : ''}>${esc(x.nome)}</option>`).join('')}</select></label>
+      <label class="campo"><span>Data</span><input class="inp" name="data" type="date" min="${S.hoje}" value="${data}" data-chg="plano-data"></label>
+      <button class="btn pri" type="submit">Verificar</button>
+    </form>
+    <div id="compra-res" class="pilha" style="margin-top:12px" aria-live="polite">${res}</div>
+    ${planejadas.length ? `<div class="sec-tit">Compras no plano</div><ul class="lista">${planejadas.map((x) => `<li><div class="desc"><b>${esc(x.desc)}</b><small>${diaMes(x.data)} · ${esc(cartao(x.cartao)?.nome || 'cartão removido')}${x.vezes > 1 ? ` · ${x.vezes}x` : ''}</small></div><div class="valor">${brl(x.valor)}</div><button class="btn" data-act="plano-tirar" data-arg="${esc(x.id)}">Tirar</button></li>`).join('')}</ul>` : ''}
+  </section>`;
+}
+
+function lerCompra(f) {
+  const valor = lerNum(f.valor.value); const vezes = Number(f.vezes.value); const data = f.data.value;
+  if (!(valor > 0)) { toast('Informe um valor maior que zero.'); return null; }
+  if (!data || data < S.hoje) { toast('A data precisa ser de hoje em diante.'); return null; }
+  if (!Number.isInteger(vezes) || vezes < 1 || vezes > 48) { toast('As parcelas vão de 1 a 48.'); return null; }
+  return { desc: f.desc.value.trim() || 'Compra', valor, cartao: f.cartao.value, data, vezes };
+}
+
+function resultadoCompra(x) {
+  const d = S.dados; const hoje = S.hoje;
+  const t = PN.testarCompra(d, hoje, x);
+  const alcance = difMeses(hoje, t.parcelas.at(-1).venc);
+  const base = PN.projetar(d, hoje, { meses: Math.min(24, Math.max(PN.MESES_PLANO, alcance)) });
+  const neg = base.dias.find((z) => z.saldo < 0);
+  const titulo = { ok: 'Pode comprar', warn: 'Cabe, mas usa a reserva', bad: 'Não cabe' }[t.nivel];
+  const m = t.menor;
+  const frase = !m ? 'Ela não muda o saldo no período conferido.'
+    : t.nivel === 'ok' ? `No dia mais apertado, ${diaMes(m.data)}, seu saldo iria de ${brl(m.antes)} para ${brl(m.depois)}.`
+      : `Em ${diaMes(m.data)} seu saldo cairia de ${brl(m.antes)} para ${brl(m.depois)}.`;
+  let extra = '';
+  if (t.nivel !== 'ok') {
+    const texto = (a) => ({
+      cartao: () => `Usar o ${esc(a.cartao.nome)}`,
+      esperar: () => `Esperar até ${dataBR(a.data)} e usar o ${esc(a.cartao.nome)}`,
+      parcelar: () => `Parcelar em ${a.vezes} vezes sem juros`,
+      porDia: () => `Reduzir o limite para ${brl(a.valor)} por dia`,
+    }[a.tipo]());
+    const alt = PN.alternativas(d, hoje, x);
+    const maior = PN.maiorCompra(d, hoje, x.cartao, x.data);
+    extra = `${alt.length ? `<div><div class="sec-tit" style="margin-top:0">O que resolveria</div><ul class="lista">${alt.map((a) => `<li><div class="desc">${texto(a)}</div></li>`).join('')}</ul></div>` : '<p class="small" style="margin:0">Nenhuma dessas mudanças resolve; o valor precisa ser menor.</p>'}
+      <p class="small muted" style="margin:0">Maior compra à vista que mantém a reserva: <b>${brl(maior)}</b>.</p>`;
+  }
+  return `<div class="veredito ${t.nivel}"><div class="grow"><b class="t">${titulo}</b><span class="small">${frase}</span></div></div>
+    ${neg ? `<div class="alerta warn small"><div class="grow">Mesmo sem esta compra, o saldo já ficaria negativo em ${diaMes(neg.data)}.</div></div>` : ''}
+    ${alcance > 24 ? '<div class="alerta warn small"><div class="grow">Conferi só os próximos 24 meses; as últimas parcelas ficaram de fora.</div></div>' : ''}
+    <ul class="lista">${t.faturas.map((f) => `<li><div class="desc"><b>${esc(f.cartao.nome)}, ${dataBR(f.data)}</b><small style="white-space:normal">saldo ${brl(f.saldoAntes)} → ${brl(f.saldoDepois)}</small></div><div class="valor">${brl(t.parcelas.find((q) => q.venc === f.venc).valor)}</div></li>`).join('')}</ul>
+    ${extra}
+    <button class="btn" data-act="plano-incluir">${icon('plus')} Incluir no plano</button>`;
+}
+
+function verificarCompra(f) {
+  const x = lerCompra(f); if (!x) return;
+  const alvo = document.getElementById('compra-res');
+  alvo.innerHTML = '<p class="small muted">Verificando…</p>';
+  setTimeout(() => { // deixa o "Verificando…" aparecer antes da conta
+    const html = resultadoCompra(x);
+    S.plano.res = { dados: S.dados, compra: x, html };
+    const el = document.getElementById('compra-res'); if (el) el.innerHTML = html;
+  }, 30);
+}
+function incluirCompra() {
+  const x = S.plano.res?.compra; if (!x) return;
+  S.plano.res = null; S.plano.compra = {};
+  mutarPlano((p) => { p.compras = [...p.compras, { id: uid('pc'), ...x }]; }, 'app: compra planejada');
+  toast('Incluída no plano.');
+}
+function tirarCompra(id) {
+  mutarPlano((p) => { p.compras = p.compras.filter((x) => x.id !== id); }, 'app: compra tirada do plano');
+}
+// Abre o lançamento preenchido; a compra só sai do plano se o lançamento for salvo.
+function jaComprei(id) {
+  const x = PN.planoDe(S.dados).compras.find((z) => z.id === id); if (!x) return;
+  const c = cartao(x.cartao) || S.dados.cartoes[0];
+  const q = PN.parcelasDaCompra(c, x);
+  modalEditarLanc(null, {
+    cartao: c.id, data: x.data, desc: x.desc, valor: q[0].valor, parcT: q.length,
+    aoSalvar: (dd) => { S.manterScroll = true; const p = PN.planoDe(dd); p.compras = p.compras.filter((z) => z.id !== id); dd.planejamento = p; },
+  });
+}
+
+// ---------- pagamentos ----------
+function pagamentosHTML(r) {
+  const amanhaDoSaldo = addDias(r.plano.saldoEm, 1);
+  return `<section class="card">
+    <div class="card-h"><h2>Pagamentos</h2><span class="tiny muted">troque o dia em que vai pagar; apague para voltar ao vencimento</span></div>
+    <ul class="lista">${r.faturas.map((f) => {
+      const min = [S.hoje, amanhaDoSaldo, C.fechamentoDe(f.cartao, f.venc)].sort().pop();
+      const ev = r.eventos.find((e) => e.fatura === f);
+      const arg = `${f.cartao.id}|${f.venc}`;
+      return `<li style="flex-wrap:wrap"><div class="desc click" data-act="plano-fatura" data-arg="${arg}" tabindex="0" role="button" style="flex-basis:170px;cursor:pointer;min-height:40px">
+          <b>${esc(f.cartao.nome)} · ${diaMes(f.data)}</b><small style="white-space:normal">${f.data !== f.venc ? `vence ${diaMes(f.venc)} · ` : ''}${f.pendente > 0.009 ? `te devem ${brl(f.pendente)} · ` : ''}saldo depois ${ev ? brl(ev.saldo) : '—'}</small>
+          ${f.data > f.venc ? '<span class="tag bad" style="white-space:normal">depois do vencimento: pode ter juros e multa</span>' : ''}</div>
+        <input class="inp" type="date" style="width:auto" value="${f.data}" min="${min}" max="${r.fim}" data-chg="plano-pagar" data-arg="${arg}" aria-label="Dia de pagar a fatura ${esc(f.cartao.nome)} de ${diaMes(f.venc)}">
+        <div class="valor">${brl(f.valor)}<small>sua parte</small></div></li>`;
+    }).join('') || '<li class="vazio">Nenhuma fatura no período.</li>'}</ul>
+  </section>`;
+}
+function mudarPagamento(v, arg) {
+  if (v && v < '2000') return; // ainda digitando o ano
+  const [cid, venc] = arg.split('|');
+  const r = PN.projetar(S.dados, S.hoje);
+  const min = [S.hoje, addDias(r.plano.saldoEm, 1), C.fechamentoDe(cartao(cid), venc)].sort().pop();
+  if (v && v !== venc && (v < min || v > r.fim)) { toast(`Escolha um dia entre ${dataBR(min)} e ${dataBR(r.fim)}.`, 3500); S.manterScroll = true; return render(); }
+  mutarPlano((p) => {
+    p.pagarEm = { ...p.pagarEm };
+    if (!v || v === venc) delete p.pagarEm[arg]; else p.pagarEm[arg] = v;
+  }, 'app: dia de pagar fatura');
+}
+
+// ---------- configurar ----------
+function modalPlano() {
+  const d = S.dados; const p = PN.planoDe(d); const orc = d.orcamento || {};
+  const txt = (v) => (v > 0 || v < 0 ? num(v) : '');
+  const ed = {
+    saldo: p.saldoEm === S.hoje && p.saldo != null ? num(p.saldo) : '', porDia: txt(p.porDia), reserva: txt(p.reserva),
+    cartoes: p.cartoesUso.filter((id) => cartao(id)),
+    fixos: structuredClone(p.fixosConta), repos: structuredClone(p.reposicoes), salarios: { ...p.salarios }, avulsos: structuredClone(p.avulsos),
+  };
+  const vazios = () => ({
+    fixo: { desc: '', valor: '', dia: '' },
+    repo: { id: null, desc: '', valor: '', estoque: '', porCaixa: '', pausa: [] },
+    sal: { mes: '', tipo: 'adiant', valor: '' },
+    avulso: { data: '', desc: '', valor: '', sentido: 'sai' },
+  });
+  const novo = vazios();
+  const original = JSON.stringify(ed);
+
+  const saldoAtual = () => {
+    if (String(ed.saldo).trim()) return { saldo: lerNum(ed.saldo), saldoEm: S.hoje };
+    return { saldo: p.saldo, saldoEm: p.saldoEm };
+  };
+  // Cada "adicionar" devolve false (e avisa) se a linha estiver incompleta.
+  const adicionar = {
+    fixo: () => {
+      const f = novo.fixo; const valor = lerNum(f.valor); const dia = Number(f.dia);
+      if (!f.desc.trim() || !(valor > 0) || !Number.isInteger(dia) || dia < 1 || dia > 31) return toast('Conta mensal: informe nome, valor e dia (1 a 31).'), false;
+      ed.fixos.push({ id: uid('fx'), desc: f.desc.trim(), valor, dia });
+      novo.fixo = vazios().fixo; return true;
+    },
+    repo: () => {
+      const f = novo.repo; const valor = lerNum(f.valor); const porCaixa = Number(f.porCaixa);
+      const antes = ed.repos.find((x) => x.id === f.id);
+      const temEstoque = String(f.estoque).trim() !== ''; const estoque = Number(f.estoque);
+      if (!f.desc.trim() || !(valor > 0) || !(porCaixa >= 1) || (temEstoque ? !(estoque >= 0) : !antes)) return toast('Reposição: informe nome, valor, quantos tem hoje e quantos vêm na caixa.'), false;
+      if (f.pausa.length >= 7) return toast('Reposição: deixe pelo menos um dia de uso.'), false;
+      const item = {
+        id: antes?.id || uid('rp'), desc: f.desc.trim(), valor, porCaixa: Math.floor(porCaixa), pausa: [...f.pausa],
+        estoque: temEstoque ? Math.floor(estoque) : antes.estoque, estoqueEm: temEstoque ? S.hoje : antes.estoqueEm,
+      };
+      if (antes) ed.repos[ed.repos.indexOf(antes)] = item; else ed.repos.push(item);
+      novo.repo = vazios().repo; return true;
+    },
+    sal: () => {
+      const f = novo.sal; const valor = lerNum(f.valor);
+      if (!/^\d{4}-\d{2}$/.test(f.mes) || valor == null || valor < 0) return toast('Pagamento diferente: informe o mês (AAAA-MM) e o valor.'), false;
+      ed.salarios[`${f.mes}|${f.tipo}`] = valor;
+      novo.sal = vazios().sal; return true;
+    },
+    avulso: () => {
+      const f = novo.avulso; const valor = lerNum(f.valor);
+      if (!f.data || !f.desc.trim() || !valor) return toast('Outra entrada ou saída: informe data, descrição e valor.'), false;
+      ed.avulsos.push({ id: uid('av'), data: f.data, desc: f.desc.trim(), valor: f.sentido === 'sai' ? -Math.abs(valor) : Math.abs(valor) });
+      novo.avulso = vazios().avulso; return true;
+    },
+  };
+  const preenchido = {
+    fixo: () => ['desc', 'valor', 'dia'].some((k) => novo.fixo[k]),
+    repo: () => !!novo.repo.id || ['desc', 'valor', 'estoque', 'porCaixa'].some((k) => novo.repo[k]),
+    sal: () => !!(novo.sal.mes || novo.sal.valor),
+    avulso: () => ['data', 'desc', 'valor'].some((k) => novo.avulso[k]),
+  };
+
+  const campo = (rotulo, k, valor, extra = '') => `<label class="campo"><span>${rotulo}</span><input class="inp" data-pl="${k}" value="${esc(valor)}" ${extra}></label>`;
+  const tirar = (lista, id, rot) => `<button type="button" class="btn ghost icone perigo" data-pl-tirar="${lista}|${esc(id)}" aria-label="Tirar ${esc(rot)}">${icon('x')}</button>`;
+  const item = (t, sub, botoes) => `<li><div class="desc"><b>${t}</b><small style="white-space:normal">${sub}</small></div>${botoes}</li>`;
+  const marca = (attr, val, on, rot) => `<label class="check small" style="min-height:40px"><input type="checkbox" ${attr}="${val}" ${on ? 'checked' : ''}> ${rot}</label>`;
+
+  const proxima = (x) => {
+    const datas = PN.datasReposicao(x, addDias(S.hoje, 400));
+    const data = datas.find((z) => z >= S.hoje);
+    if (datas.length && datas[0] < S.hoje) return 'atrasada: atualize a quantidade';
+    if (!data) return 'sem data prevista';
+    const c = PN.cartaoDoDia(d, data, { cartoesUso: ed.cartoes });
+    return `repor em ${diaMes(data)}${c ? ` no ${esc(c.nome)}` : ''}`;
+  };
+  const tela = (m) => {
+    const rolagem = m.scrollTop;
+    const velho = p.saldo != null && p.saldoEm !== S.hoje;
+    const ofertas = [['compromissos', 'Contas fixas'], ['guardarCasa', 'Guardar para a casa']].filter(([k]) => Number(orc[k]) > 0 && !ed.fixos.some((x) => x.id === k));
+    m.innerHTML = `${cabecalhoModal('Configurar o planejamento')}
+    <div class="form">
+      ${campo('Seu dinheiro na conta hoje (R$)', 'saldo', ed.saldo, 'inputmode="decimal"')}
+      <p class="tiny muted" style="margin:-8px 0 0">Só o seu dinheiro. Não inclua o que é de outra pessoa. O que entra ou vence hoje conta como já resolvido no saldo.${velho ? ` Último: ${brl(p.saldo)} em ${diaMes(p.saldoEm)}; em branco, ele continua valendo.` : ''}</p>
+      <div class="row wrap" style="align-items:flex-end"><div class="grow" style="min-width:150px">${campo('Limite por dia (R$)', 'porDia', ed.porDia, 'inputmode="decimal"')}</div><button type="button" class="btn" data-pl-max>Usar o máximo</button></div>
+      ${campo('Reserva que não quero gastar (R$)', 'reserva', ed.reserva, 'inputmode="decimal"')}
+      <div><div class="sec-tit">Cartões que uso no dia a dia</div>
+        <div class="row wrap">${d.cartoes.map((c) => marca('data-pl-cartao', c.id, ed.cartoes.includes(c.id), esc(c.nome))).join('')}</div>
+        <p class="tiny muted" style="margin:0">No empate, vale o que você marcou primeiro.</p></div>
+
+      <div><div class="sec-tit">Salários e datas dos cartões</div>
+        <p class="small" style="margin:0 0 8px">${PL.salarioConfigurado(orc) ? PL.PAGAMENTOS.map(([k, t]) => `${t}: ${brl(orc.salario[k].valor)} no ${orc.salario[k].util ? `${orc.salario[k].dia}º dia útil` : `dia ${orc.salario[k].dia}`}`).join(' · ') : 'Falta informar adiantamento e salário.'}<br>${d.cartoes.map((c) => `${esc(c.nome)}: fecha dia ${c.fechamento}, vence dia ${c.vencimento}`).join(' · ')}</p>
+        <button type="button" class="btn" data-act="nav" data-arg="ajustes">Mudar em Ajustes</button></div>
+
+      <div><div class="sec-tit">Contas mensais pagas pela conta (fora do cartão)</div>
+        <ul class="lista">${ed.fixos.map((x) => item(esc(x.desc), `dia ${x.dia} · ${brl(x.valor)}`, tirar('fixos', x.id, x.desc))).join('')}</ul>
+        ${ofertas.map(([k, t]) => `<div class="alerta info small" style="flex-wrap:wrap;margin-bottom:8px"><div class="grow" style="min-width:180px">${t}: ${brl(orc[k])} por mês, informado em Ajustes, não entra sozinho no plano.</div><button type="button" class="btn" data-pl-oferta="${k}">Incluir</button></div>`).join('')}
+        <div class="form"><div class="lado">${campo('Nome', 'fixo.desc', novo.fixo.desc)}${campo('Valor (R$)', 'fixo.valor', novo.fixo.valor, 'inputmode="decimal"')}</div>
+        <div class="lado">${campo('Dia', 'fixo.dia', novo.fixo.dia, 'type="number" min="1" max="31"')}<button type="button" class="btn" data-pl-add="fixo" style="align-self:end">Adicionar conta</button></div></div></div>
+
+      <div><div class="sec-tit">Itens que acabam e preciso repor</div>
+        <ul class="lista">${ed.repos.map((x) => item(esc(x.desc), `${brl(x.valor)} · ${proxima(x)}`, `<button type="button" class="btn" data-pl-editar="${esc(x.id)}">Editar</button>${tirar('repos', x.id, x.desc)}`)).join('')}</ul>
+        <div class="form"><div class="lado">${campo('Nome', 'repo.desc', novo.repo.desc)}${campo('Valor (R$)', 'repo.valor', novo.repo.valor, 'inputmode="decimal"')}</div>
+        <div class="lado">${campo('Quantos tenho hoje', 'repo.estoque', novo.repo.estoque, `type="number" min="0" ${novo.repo.id ? 'placeholder="não mudar"' : ''}`)}${campo('Quantos vêm na caixa', 'repo.porCaixa', novo.repo.porCaixa, 'type="number" min="1"')}</div>
+        <div><div class="small">Dias em que não uso</div><div class="row wrap">${SEMANA.map((t, i) => marca('data-pl-pausa', i, novo.repo.pausa.includes(i), t)).join('')}</div></div>
+        <button type="button" class="btn" data-pl-add="repo">${novo.repo.id ? 'Atualizar item' : 'Adicionar item'}</button></div></div>
+
+      <div><div class="sec-tit">Pagamento diferente em um mês (férias, por exemplo)</div>
+        <ul class="lista">${Object.entries(ed.salarios).sort().map(([k, v]) => { const [mes, tipo] = k.split('|'); const t = PL.PAGAMENTOS.find(([x]) => x === tipo)?.[1] || tipo; return item(`${mesCurto(mes + '-01')} · ${t}`, brl(v), tirar('salarios', k, `${t} de ${mes}`)); }).join('')}</ul>
+        <div class="form"><div class="lado">${campo('Mês', 'sal.mes', novo.sal.mes, 'type="month" placeholder="AAAA-MM"')}<label class="campo"><span>Qual</span><select class="inp" data-pl="sal.tipo">${PL.PAGAMENTOS.map(([k, t]) => `<option value="${k}" ${novo.sal.tipo === k ? 'selected' : ''}>${t}</option>`).join('')}</select></label></div>
+        <div class="lado">${campo('Valor (R$)', 'sal.valor', novo.sal.valor, 'inputmode="decimal"')}<button type="button" class="btn" data-pl-add="sal" style="align-self:end">Adicionar valor</button></div></div></div>
+
+      <div><div class="sec-tit">Outras entradas e saídas</div>
+        <ul class="lista">${[...ed.avulsos].sort((a, b) => a.data.localeCompare(b.data)).map((x) => item(esc(x.desc), `${dataBR(x.data)} · ${sinal(x.valor)}`, tirar('avulsos', x.id, x.desc))).join('')}</ul>
+        <div class="form"><div class="lado">${campo('Data', 'avulso.data', novo.avulso.data, 'type="date"')}<label class="campo"><span>Tipo</span><select class="inp" data-pl="avulso.sentido"><option value="sai" ${novo.avulso.sentido === 'sai' ? 'selected' : ''}>Saída</option><option value="entra" ${novo.avulso.sentido === 'entra' ? 'selected' : ''}>Entrada</option></select></label></div>
+        <div class="lado">${campo('Descrição', 'avulso.desc', novo.avulso.desc)}${campo('Valor (R$)', 'avulso.valor', novo.avulso.valor, 'inputmode="decimal"')}</div>
+        <button type="button" class="btn" data-pl-add="avulso">Adicionar lançamento</button></div></div>
+    </div>
+    <div class="modal-f"><button type="button" class="btn" data-act="fechar-modal">Cancelar</button><button type="button" class="btn pri" data-pl-salvar>Salvar</button></div>`;
+    m.scrollTop = rolagem;
+  };
+
+  const usarMaximo = (m) => {
+    const s = saldoAtual();
+    if (s.saldo == null) return toast('Informe o saldo primeiro.');
+    if (!ed.cartoes.length) return toast('Marque pelo menos um cartão.');
+    const max = PN.maximoPorDia(d, S.hoje, { ...s, reserva: lerNum(ed.reserva) || 0, cartoesUso: ed.cartoes, fixosConta: ed.fixos, reposicoes: ed.repos, salarios: ed.salarios, avulsos: ed.avulsos });
+    ed.porDia = max > 0 ? num(max) : ''; tela(m);
+    if (!(max > 0)) toast('Com esses valores, não sobra nada por dia.', 3500);
+  };
+  const salvar = () => {
+    for (const k of Object.keys(adicionar)) if (preenchido[k]() && !adicionar[k]()) return;
+    if (JSON.stringify(ed) === original) return fecharModal(); // nada preenchido: não grava
+    const numero = (v) => (String(v).trim() ? lerNum(v) : 0);
+    const porDia = numero(ed.porDia); const reserva = numero(ed.reserva);
+    const s = saldoAtual();
+    if (String(ed.saldo).trim() && s.saldo == null) return toast('Saldo inválido.');
+    if (porDia == null || porDia < 0 || reserva == null || reserva < 0) return toast('Confira o limite por dia e a reserva.');
+    mutarPlano((x) => Object.assign(x, { ...s, porDia, reserva, cartoesUso: ed.cartoes, fixosConta: ed.fixos, reposicoes: ed.repos, salarios: ed.salarios, avulsos: ed.avulsos }), 'app: planejamento configurado');
+    fecharModal(); toast('Salvo.');
+  };
+
+  abrirModal('', {
+    largo: true,
+    aoMontar: (m) => {
+      tela(m);
+      const ler = (e) => {
+        const t = e.target;
+        if (t.dataset.pl) { const [a, b] = t.dataset.pl.split('.'); if (b) novo[a][b] = t.value; else ed[a] = t.value; }
+      };
+      m.addEventListener('input', ler);
+      m.addEventListener('change', (e) => {
+        const t = e.target; ler(e);
+        if (t.dataset.plCartao != null) ed.cartoes = t.checked ? [...ed.cartoes, t.dataset.plCartao] : ed.cartoes.filter((x) => x !== t.dataset.plCartao);
+        if (t.dataset.plPausa != null) { const i = Number(t.dataset.plPausa); novo.repo.pausa = t.checked ? [...novo.repo.pausa, i] : novo.repo.pausa.filter((x) => x !== i); }
+      });
+      m.addEventListener('click', (e) => {
+        const b = e.target.closest('button'); if (!b) return;
+        if (b.dataset.plAdd && adicionar[b.dataset.plAdd]()) tela(m);
+        if (b.dataset.plTirar) {
+          const [lista, ...resto] = b.dataset.plTirar.split('|'); const id = resto.join('|');
+          if (lista === 'salarios') delete ed.salarios[id]; else ed[lista] = ed[lista].filter((x) => x.id !== id);
+          if (lista === 'repos' && novo.repo.id === id) novo.repo = vazios().repo;
+          tela(m);
+        }
+        if (b.dataset.plEditar) {
+          const x = ed.repos.find((z) => z.id === b.dataset.plEditar);
+          novo.repo = { id: x.id, desc: x.desc, valor: num(x.valor), estoque: '', porCaixa: String(x.porCaixa), pausa: [...(x.pausa || [])] };
+          tela(m);
+        }
+        if (b.dataset.plOferta) {
+          const k = b.dataset.plOferta; const sal = orc.salario;
+          const dia = sal?.[sal.contasNo === 'adiant' ? 'adiant' : 'saldo']?.dia || 5;
+          ed.fixos.push({ id: k, desc: k === 'compromissos' ? 'Contas fixas' : 'Guardar para a casa', valor: Number(orc[k]), dia });
+          tela(m); toast(`Incluída no dia ${dia}. Para mudar o dia, tire e adicione de novo.`, 3500);
+        }
+        if (b.hasAttribute('data-pl-max')) usarMaximo(m);
+        if (b.hasAttribute('data-pl-salvar')) salvar();
+      });
+    },
+  });
+}
+
 // ======================= modais =======================
 function modalEditarLanc(id, preset = {}) {
   const d = S.dados;
@@ -979,8 +1427,8 @@ function modalEditarLanc(id, preset = {}) {
   if (id && !l) return toast('Lançamento não encontrado.');
   const cid = l?.cartao || preset.cartao || d.cartoes[0].id;
   const ed = {
-    novo: !l, manual: !l || l.origem === 'manual', cartao: cid, data: l?.data || S.hoje, venc: l?.venc || preset.venc || C.vencDaCompra(cartao(cid), S.hoje), vencManual: !!preset.venc,
-    desc: l?.desc || '', valor: l ? l.valor : '', parcN: l?.parcela?.n || 1, parcT: l?.parcela?.total || 1, fixo: !!l?.fixo, obs: l?.obs || '',
+    novo: !l, manual: !l || l.origem === 'manual', cartao: cid, data: l?.data || preset.data || S.hoje, venc: l?.venc || preset.venc || C.vencDaCompra(cartao(cid), preset.data || S.hoje), vencManual: !!preset.venc,
+    desc: l?.desc || preset.desc || '', valor: l ? l.valor : (preset.valor ?? ''), parcN: l?.parcela?.n || 1, parcT: l?.parcela?.total || preset.parcT || 1, fixo: !!l?.fixo, obs: l?.obs || '',
     modo: 'meu', pessoa: pessoasOutras()[0]?.id || '', metade: false, sel: new Set([EU]), igual: true, valores: {}, grupo: l?.grupo || '', pagos: {}, criarRegra: false,
   };
   // outras parcelas da mesma compra (mesmo cartão, descrição, nº de parcelas e mês de início)
@@ -1177,6 +1625,7 @@ function modalEditarLanc(id, preset = {}) {
         const contem = (alvo.desc || '').replace(/\s*-?\s*(parcela\s*)?\d{1,2}\s*\/\s*\d{1,2}\s*$/i, '').trim();
         dd.regras.push({ id: uid('r'), contem, pessoa: ed.modo === 'pessoa' ? ed.pessoa : EU, modo: ed.metade ? 'metade' : 'inteiro', fixo: !!ed.fixo });
       }
+      preset.aoSalvar?.(dd);
     }, ed.novo ? 'app: compra lançada' : 'app: lançamento editado');
     fecharModal(); toast('Salvo.');
   }
@@ -1820,7 +2269,17 @@ arquivoJson.addEventListener('change', async () => {
 
 const ACOES = {
   mais: () => modalMais(),
-  nav: (a) => { fecharModal(); S.view = a; if (a !== 'grupos') S.grupoSel = null; if (a !== 'viagens') S.viagemSel = null; render(); window.scrollTo(0, 0); },
+  nav: (a) => {
+    fecharModal(); S.view = a; if (a !== 'grupos') S.grupoSel = null; if (a !== 'viagens') S.viagemSel = null; render(); window.scrollTo(0, 0);
+    if (a === 'plano' && PN.pendenciasConfig(S.dados).length) modalPlano(); // falta configurar: abre sozinho
+  },
+  'plano-config': () => modalPlano(),
+  'plano-mes': (a) => { S.plano.mes = a; S.manterScroll = true; render(); },
+  'plano-dia': (a) => modalDia(a),
+  'plano-fatura': (a) => modalFaturaPlano(a),
+  'plano-incluir': () => incluirCompra(),
+  'plano-tirar': (a) => tirarCompra(a),
+  'plano-comprei': (a) => jaComprei(a),
   'fechar-modal': () => fecharModal(),
   'recarregar-pagina': () => location.reload(),
   importar: (a) => { cartaoImport = a || null; arquivo.click(); },
@@ -1966,12 +2425,28 @@ const MUDANCAS = {
       else sal[k].util = v === '1';
     }, 'app: salário');
   },
+  'plano-data': (v) => {
+    const f = document.getElementById('f-compra');
+    if (!S.plano.compra.cartaoManual && v) f.cartao.value = PN.cartaoDoDia(S.dados, v)?.id || f.cartao.value;
+    S.plano.compra.cartao = f.cartao.value;
+  },
+  'plano-cartao': () => { S.plano.compra.cartaoManual = true; },
+  'plano-pagar': (v, a) => mudarPagamento(v, a),
   'dias-cobranca': (v) => { S.manterScroll = true; mutar((dd) => { dd.config ||= {}; dd.config.diasAntesCobranca = Math.max(0, Math.min(10, Number(v) || 0)); }, 'app: dias de cobrança'); },
 };
 app.addEventListener('change', (e) => {
   const el = e.target.closest('[data-chg]'); if (!el) return;
   const f = MUDANCAS[el.dataset.chg]; if (f) f(el.value, el.dataset.arg, el);
 });
+// Posso comprar: guarda o que foi digitado e apaga o resultado, que já não vale.
+app.addEventListener('input', (e) => {
+  const f = e.target.closest('#f-compra'); if (!f) return;
+  Object.assign(S.plano.compra, { desc: f.desc.value, valor: f.valor.value, vezes: f.vezes.value, data: f.data.value, cartao: f.cartao.value });
+  S.plano.res = null; document.getElementById('compra-res').innerHTML = '';
+});
+app.addEventListener('submit', (e) => { if (e.target.id === 'f-compra') { e.preventDefault(); verificarCompra(e.target); } });
+// Itens de lista com role="button" também abrem pelo teclado.
+app.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[role="button"][data-act]')) { e.preventDefault(); e.target.click(); } });
 app.addEventListener('submit', async (e) => {
   if (e.target.id !== 'f-comp') return;
   e.preventDefault();
