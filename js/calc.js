@@ -143,13 +143,15 @@ export function resumoFatura(dados, cartaoId, venc, hoje) {
   const pago = round2(-soma(pagamentos, (l) => l.valor));
   const todas = [...lancadas, ...previstas];
   const minha = soma(todas, (l) => minhaParte(dados, l));
+  // pagamentos marcados como "da minha parte" (ex.: adiantamento)
+  const pagoMeu = round2(-soma(pagamentos.filter((l) => l.daMinhaParte), (l) => l.valor));
   const meta = (dados.faturas || []).find((f) => f.cartao === cartaoId && f.venc === venc) || null;
   const estado = venc < aberta ? 'fechada' : (venc === aberta ? 'aberta' : 'futura');
   const totalGeral = round2(total + totalPrevisto);
   return {
     cartao, venc, estado, fechamento: fechamentoDe(cartao, venc), lancadas, previstas, pagamentos,
     total, totalPrevisto, totalGeral, pago, faltaPagar: round2(Math.max(0, (estado === 'fechada' ? total : totalGeral) - pago)),
-    minha, outros: round2(totalGeral - minha), meta,
+    minha, pagoMeu, minhaFalta: round2(Math.max(0, minha - pagoMeu)), outros: round2(totalGeral - minha), meta,
   };
 }
 

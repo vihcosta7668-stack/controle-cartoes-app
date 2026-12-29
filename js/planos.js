@@ -245,7 +245,9 @@ export function periodosSalario(dados, hoje, n = 4) {
         if (v < pag.data || v >= fim) continue;
         const r = resumoFatura(dados, c.id, v, hoje);
         const f = r.outros > 0.004 && r.faltaPagar > 0.009 ? fechamentoFatura(dados, r, hoje) : null;
-        faturas.push({ cartao: c, venc: v, estado: r.estado, total: r.estado === 'fechada' ? r.total : r.totalGeral, minha: r.minha, pago: r.pago, faltaPagar: r.faltaPagar, pendente: f ? f.pendente : 0 });
+        // adiantado com dinheiro de um pagamento anterior: não desconta deste de novo
+        const adiantado = round2(-r.pagamentos.filter((l) => l.daMinhaParte && l.data < pag.data).reduce((s, l) => s + l.valor, 0));
+        faturas.push({ cartao: c, venc: v, adiantado, estado: r.estado, total: r.estado === 'fechada' ? r.total : r.totalGeral, minha: round2(Math.max(0, r.minha - adiantado)), pago: r.pago, faltaPagar: r.faltaPagar, pendente: f ? f.pendente : 0 });
       }
     }
     faturas.sort((a, b) => a.venc.localeCompare(b.venc));

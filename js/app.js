@@ -432,7 +432,7 @@ function salarioHTML() {
     <div class="periodos">${per.map((p) => `<div class="periodo ${p.estado}${p.atual ? ' atual' : ''}">
       <div class="spread"><div><b>${esc(p.nome)} · ${diaMes(p.data)}</b><div class="tiny muted">${p.atual ? 'em curso · ' : ''}cobre até ${diaMes(p.ate)}</div></div><div class="num entra">+ ${brl(p.valor)}</div></div>
       <ul class="lista">
-        ${p.faturas.map((f) => `<li class="click" data-act="ver-fatura" data-arg="${f.cartao.id}|${f.venc}"><div class="desc"><b>${esc(f.cartao.nome)} vence ${diaMes(f.venc)}</b><small>fatura ${brl(f.total)}${f.estado === 'aberta' ? ' até agora' : f.estado === 'futura' ? ' prevista' : ''}${f.pago > 0.009 ? ` · já pago ${brl(f.pago)}` : ''}${f.pendente > 0.009 ? ` · te devem ${brl(f.pendente)}` : ''}</small></div><div class="valor">− ${brl(f.minha)}<small>sua parte</small></div></li>`).join('')}
+        ${p.faturas.map((f) => `<li class="click" data-act="ver-fatura" data-arg="${f.cartao.id}|${f.venc}"><div class="desc"><b>${esc(f.cartao.nome)} vence ${diaMes(f.venc)}</b><small>fatura ${brl(f.total)}${f.estado === 'aberta' ? ' até agora' : f.estado === 'futura' ? ' prevista' : ''}${f.pago > 0.009 ? ` · já pago ${brl(f.pago)}` : ''}${f.pendente > 0.009 ? ` · te devem ${brl(f.pendente)}` : ''}</small></div><div class="valor">− ${brl(f.minha)}<small>${f.adiantado > 0.009 ? `resto da sua parte · já pagou ${brl(f.adiantado)}` : 'sua parte'}</small></div></li>`).join('')}
         ${p.contas > 0 ? `<li><div class="desc"><b>Contas fixas e casa</b></div><div class="valor">− ${brl(p.contas)}</div></li>` : ''}
         ${!p.faturas.length && !p.contas ? '<li class="vazio" style="padding:8px">Nenhuma fatura vence neste período.</li>' : ''}
       </ul>
@@ -446,8 +446,14 @@ function salarioHTML() {
 function fechamentoHTML(r) {
   if (r.outros < 0.005 || r.faltaPagar < 0.01) return '';
   const f = C.fechamentoFatura(S.dados, r, S.hoje);
+  // com pagamento marcado como meu, separa o que falta da minha parte do que recebi e não repassei
+  const falta = round2(r.minha - r.pagoMeu);
+  const repasse = round2(f.recebido - (r.pago - r.pagoMeu));
+  const conta = r.pagoMeu > 0.004
+    ? `${falta > 0.004 ? `falta da sua parte ${brl(falta)}` : 'sua parte já está paga'}${repasse > 0.004 ? ` + recebido dos outros e ainda não pago ao banco ${brl(repasse)}` : repasse < -0.004 ? ` − pago a mais por você ${brl(-repasse)}` : ''}${falta < -0.004 ? ` − pago além da sua parte ${brl(-falta)}` : ''}`
+    : `sua parte ${brl(r.minha)} + já recebido dos outros ${brl(f.recebido)} − já pago ao banco ${brl(r.pago)}`;
   const bolso = f.doBolso >= 0
-    ? `<li><div class="desc"><b>Sai do seu bolso</b><small>sua parte ${brl(r.minha)} + já recebido dos outros ${brl(f.recebido)} − já pago ao banco ${brl(r.pago)}</small></div><div class="valor">${brl(f.doBolso)}</div></li>`
+    ? `<li><div class="desc"><b>Sai do seu bolso</b><small>${conta}</small></div><div class="valor">${brl(f.doBolso)}</div></li>`
     : `<li><div class="desc"><b>Você já adiantou</b><small>pagou ao banco ${brl(-f.doBolso)} além da sua parte e do que já recebeu; volta quando os outros pagarem</small></div><div class="valor">${brl(-f.doBolso)}</div></li>`;
   return `<div class="sec-tit">Como fechar esta fatura</div>
     <ul class="lista fechamento">
@@ -490,6 +496,7 @@ function vFaturas() {
   const prev = r.previstas.filter(passa);
   const pagsDoArquivo = d.lancamentos.filter((l) => l.cartao === c.id && l.venc === r.venc && l.tipo === 'pagamento');
   const pagsDeOutros = r.pagamentos.filter((l) => l.venc !== r.venc);
+  const marcaMeu = (p) => `<label class="check small"><input type="checkbox" data-chg="pag-meu" data-arg="${p.id}" ${p.daMinhaParte ? 'checked' : ''}> minha parte</label>`;
   const estadoTag = { fechada: '<span class="tag">fechada</span>', aberta: '<span class="tag info">aberta</span>', futura: '<span class="tag">futura</span>' }[r.estado];
   const linha = (l) => {
     const minha = C.minhaParte(d, l);
@@ -513,7 +520,7 @@ function vFaturas() {
     <p class="frase">${fraseFatura(r)}</p>
     <div class="grid g4">
       <div><div class="tiny muted">Total ${r.totalPrevisto > 0 ? '(com previstos)' : ''}</div><div class="num" style="font-size:20px;font-weight:680">${brl(r.totalGeral)}</div></div>
-      <div><div class="tiny muted">Minha parte</div><div class="num" style="font-size:20px;font-weight:680">${brl(r.minha)}</div></div>
+      <div><div class="tiny muted">Minha parte</div><div class="num" style="font-size:20px;font-weight:680">${brl(r.minha)}</div>${r.pagoMeu > 0.004 ? `<div class="tiny muted">${r.minhaFalta > 0.004 ? `paguei ${brl(r.pagoMeu)} · falta ${brl(r.minhaFalta)}` : 'paga'}</div>` : ''}</div>
       <div><div class="tiny muted">Pago ao banco</div><div class="num" style="font-size:20px;font-weight:680">${brl(r.pago)}</div></div>
       <div><div class="tiny muted">Falta pagar</div><div class="num" style="font-size:20px;font-weight:680">${brl(r.faltaPagar)}</div></div>
     </div>
@@ -529,13 +536,13 @@ function vFaturas() {
     </details>
   </section>
   ${pagsDoArquivo.length || pagsDeOutros.length ? `<section class="card">
-    <div class="card-h"><h2>Pagamentos</h2><span class="tiny muted">diga de qual fatura é cada pagamento</span></div>
+    <div class="card-h"><h2>Pagamentos</h2><span class="tiny muted">diga de qual fatura é cada pagamento e marque os que foram da sua parte</span></div>
     <ul class="lista">${pagsDoArquivo.map((p) => `<li><div class="desc"><b>${brl(-p.valor)}</b><small>${diaMes(p.data)} · ${esc(p.desc)}</small></div>
-      <select class="inp" style="width:auto" data-chg="ref-pag" data-arg="${p.id}">
+      ${marcaMeu(p)}<select class="inp" style="width:auto" data-chg="ref-pag" data-arg="${p.id}">
         <option value="${ant}" ${(p.refVenc || p.venc) === ant ? 'selected' : ''}>Fatura anterior (${diaMes(ant)})</option>
         <option value="${r.venc}" ${(p.refVenc || p.venc) === r.venc ? 'selected' : ''}>Esta fatura (${diaMes(r.venc)})</option>
       </select>${p.origem === 'manual' ? `<button class="btn sm ghost perigo" data-act="apagar-lanc" data-arg="${p.id}" aria-label="Apagar">${icon('x')}</button>` : ''}</li>`).join('')}
-      ${pagsDeOutros.map((p) => `<li><div class="desc"><b>${brl(-p.valor)}</b><small>${diaMes(p.data)} · ${esc(p.desc)} — veio na fatura de ${diaMes(p.venc)}</small></div><span class="tag ok">abate esta</span>${p.origem === 'manual' ? `<button class="btn sm ghost perigo" data-act="apagar-lanc" data-arg="${p.id}" aria-label="Apagar">${icon('x')}</button>` : ''}</li>`).join('')}
+      ${pagsDeOutros.map((p) => `<li><div class="desc"><b>${brl(-p.valor)}</b><small>${diaMes(p.data)} · ${esc(p.desc)} — veio na fatura de ${diaMes(p.venc)}</small></div>${marcaMeu(p)}<span class="tag ok">abate esta</span>${p.origem === 'manual' ? `<button class="btn sm ghost perigo" data-act="apagar-lanc" data-arg="${p.id}" aria-label="Apagar">${icon('x')}</button>` : ''}</li>`).join('')}
     </ul></section>` : ''}
   <section class="card">
     <div class="card-h"><h2>Lançamentos <span class="muted small">(${r.lancadas.length})</span></h2>
@@ -2371,6 +2378,10 @@ const MUDANCAS = {
     }, 'app: valor da fatura informado');
   },
   'ref-pag': (v, a) => mutar((dd) => { const l = dd.lancamentos.find((x) => x.id === a); if (l) l.refVenc = v; }, 'app: pagamento reclassificado'),
+  'pag-meu': (v, a, el) => {
+    S.manterScroll = true;
+    mutar((dd) => { const l = dd.lancamentos.find((x) => x.id === a); if (l) l.daMinhaParte = el.checked; }, 'app: pagamento da minha parte');
+  },
   'item-pago': (v, a, el) => {
     const it = C.itensAReceber(S.dados, S.hoje).find((x) => x.id === a); if (!it) return;
     S.manterScroll = true;
