@@ -119,7 +119,9 @@ export function projetar(dados, hoje, { meses = MESES_PLANO, ...troca } = {}) {
       // Só desconta o que foi pago até o dia do saldo: pagamento posterior ainda não saiu do saldo informado.
       const pagoAntes = round2(-r.pagamentos.filter((l) => (l.data || v) <= ini).reduce((t, l) => t + l.valor, 0));
       const devido = r.estado === 'fechada' ? r.total : r.totalGeral;
-      const certo = pagoAntes > 0.009 ? round2(Math.max(0, Math.min(r.minha, devido - pagoAntes))) : r.minha;
+      const meuAntes = round2(-r.pagamentos.filter((l) => l.daMinhaParte && (l.data || v) <= ini).reduce((t, l) => t + l.valor, 0));
+      const minha = round2(Math.max(0, r.minha - meuAntes));
+      const certo = pagoAntes > 0.009 ? round2(Math.max(0, Math.min(minha, devido - pagoAntes))) : minha;
       const data = p.pagarEm[`${c.id}|${v}`] || v;
       const valor = round2(certo + n.dia + n.reposicao + n.compras);
       if (data <= ini || data > fim || valor <= 0.004) continue;
